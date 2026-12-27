@@ -1,0 +1,73 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 1200 400" width="2172" height="724" role="img" aria-labelledby="title">
+  <title id="title">A floating ribbon microphone catching a wave of sound</title>
+  <defs>
+    <radialGradient id="graphite" cx="83%" cy="46%" r="74%" gradientTransform="translate(0 -0.46) scale(1 2)">
+      <stop stop-color="#424242"/>
+      <stop offset=".53" stop-color="#292929"/>
+      <stop offset="1" stop-color="#202020"/>
+    </radialGradient>
+    <pattern id="dots" width="22" height="22" patternUnits="userSpaceOnUse">
+      <circle cx="11" cy="11" r="1.15" fill="#fff" opacity=".095"/>
+    </pattern>
+    <linearGradient id="steel">
+      <stop stop-color="#8e8e8e"/>
+      <stop offset=".19" stop-color="#eee"/>
+      <stop offset=".58" stop-color="#cecece"/>
+      <stop offset="1" stop-color="#878787"/>
+    </linearGradient>
+    <linearGradient id="grille">
+      <stop stop-color="#171717"/>
+      <stop offset=".42" stop-color="#3b3b3b"/>
+      <stop offset="1" stop-color="#1b1b1b"/>
+    </linearGradient>
+    <linearGradient id="pulse" gradientUnits="userSpaceOnUse" x1="588" x2="954">
+      <stop stop-color="#666" stop-opacity="0"/>
+      <stop offset="1" stop-color="#c9c9c9"/>
+    </linearGradient>
+    <linearGradient id="lead" gradientUnits="userSpaceOnUse" x1="290" x2="1080">
+      <stop stop-color="#525252" stop-opacity="0"/>
+      <stop offset=".77" stop-color="#898989"/>
+      <stop offset="1" stop-color="#ddd"/>
+    </linearGradient>
+    <path id="star" d="M0-17C2-5 5-2 15 0 5 2 2 5 0 17-2 5-5 2-15 0-5-2-2-5 0-17Z"/>
+    <g id="pivot">
+      <circle r="15.5" fill="#242424" stroke="#eee" stroke-width="4"/>
+      <circle r="6.5" fill="#d0d0d0"/>
+    </g>
+  </defs>
+  <rect width="1200" height="400" fill="url(#graphite)"/>
+  <rect width="1200" height="400" fill="url(#dots)"/>
+  <g fill="none" stroke-linejoin="round" stroke-linecap="round">
+    <g stroke="#ddd" stroke-width="2" opacity=".11">
+      <path d="M-10 301C238 397 496 45 756 98S1036 347 1210 277"/>
+      <path d="M-10 315C238 411 496 59 755 112S1036 361 1210 291"/>
+    </g>
+    <path d="M591 197V207M611 189V215M631 177V227M651 167V237M671 185V219M691 193V211M711 196V208M731 183V221M751 193V211M771 199V205M791 186V218M811 174V230M831 193V211M851 184V220M871 164V240M891 145V259M911 170V234M931 186V218M951 197V207" stroke="url(#pulse)" stroke-width="9"/>
+    <path d="M1140 193V211M1160 173V231M1180 156V248M1200 185V219" stroke="#bdbdbd" stroke-width="9"/>
+    <path d="M292 380C503 148 789 407 917 326 982 285 913 248 901 294 888 347 1099 370 1080 305" stroke="url(#lead)" stroke-width="7.5"/>
+    <g transform="translate(1043 168) rotate(-15)">
+      <rect x="-12" y="109" width="24" height="33" rx="7" fill="#222" stroke="#eee" stroke-width="4"/>
+      <path d="M-10 131H10M-10 121H10" stroke="#b7b7b7" stroke-width="3.5"/>
+      <path d="M-68 14V49Q-68 96 0 96T68 49V14H84V49Q84 111 0 111T-84 49V14Z" stroke="#efefef" stroke-width="4" fill="#545454"/>
+      <path d="M-77 14H77" stroke="#ddd" stroke-width="12"/>
+      <rect x="-55" y="-98" width="110" height="178" rx="52" fill="url(#steel)" stroke="#f7f7f7" stroke-width="4.5"/>
+      <rect x="-45" y="-86" width="90" height="153" rx="41" fill="url(#grille)"/>
+      <path d="M-39-68H39M-47-51H47M-47-34H47M-47-17H47M-47 0H47M-47 17H47M-46 34H46M-39 51H39" stroke="url(#steel)" stroke-width="7"/>
+      <path d="M-7-90H7V70H-7Z" fill="#dedede"/>
+      <rect x="-54" y="-13" width="108" height="24" rx="4" fill="url(#steel)"/>
+      <circle cy="-1" r="22" fill="#212121" stroke="#fafafa" stroke-width="4"/>
+      <path d="M-10-4V2M0-10V8M10-4V2" stroke="#f7f7f7" stroke-width="5.5"/>
+      <use xlink:href="#pivot" x="-76" y="14"/>
+      <use xlink:href="#pivot" x="76" y="14"/>
+    </g>
+    <path d="M927 108L943 125M951 91L959 111M1111 120L1125 103M1121 136L1144 128" stroke="#ddd" stroke-width="4.5"/>
+  </g>
+  <g fill="#eee">
+    <use xlink:href="#star" transform="translate(882 91) scale(1.08)"/>
+    <use xlink:href="#star" transform="translate(862 110) scale(.46)" opacity=".65"/>
+    <use xlink:href="#star" transform="translate(1144 274) scale(1.1)"/>
+    <use xlink:href="#star" transform="translate(1163 257) scale(.47)"/>
+    <circle cx="1124" cy="295" r="3.5"/>
+    <circle cx="964" cy="270" r="3.5" opacity=".7"/>
+  </g>
+</svg>

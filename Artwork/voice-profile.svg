@@ -1,0 +1,61 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 320 400" width="1120" height="1400" role="img" aria-labelledby="title">
+  <title id="title">A smiling listener with wavy hair holding one headphone to their ear</title>
+  <defs>
+    <path id="sweater" d="M41 327C46 294 65 270 101 260L124 253H190L224 262C256 271 277 294 281 327Q283 341 267 350C215 383 106 388 53 351Q38 341 41 327Z"/>
+    <path id="band" d="M36 168V144C36 73 88 24 158 24S280 73 280 144V168H261V144C261 83 218 43 158 43S55 83 55 144V168Z"/>
+    <path id="hair" d="M58 166V127C58 82 81 56 115 56Q144 56 157 80 173 54 203 54C238 54 258 83 258 126V162Q258 190 241 190C226 190 225 173 225 154 225 129 217 114 201 114 181 114 174 129 174 146 174 169 142 169 142 146 142 125 133 114 117 114 101 114 91 127 91 154 91 176 88 190 74 190Q58 190 58 166Z"/>
+    <g id="earpiece">
+      <rect x="18" y="146" width="44" height="64" rx="21" fill="#bfbfbf" stroke="#fafafa" stroke-width="14"/>
+      <rect x="18" y="146" width="44" height="64" rx="21" fill="#bfbfbf"/>
+      <rect x="37" y="134" width="42" height="88" rx="21" fill="#242424" stroke="#fafafa" stroke-width="13"/>
+      <rect x="37" y="134" width="42" height="88" rx="21" fill="#242424"/>
+      <path d="M53 148Q48 151 48 161V184" fill="none" stroke="#929292" stroke-width="4"/>
+      <path d="M65 148V207" fill="none" stroke="#4d4d4d" stroke-width="4"/>
+    </g>
+    <path id="sleeve" d="M234 251Q258 249 277 260C291 280 300 320 293 341 288 359 267 364 250 353 236 344 232 326 232 307Z"/>
+    <path id="hand" d="M241 263Q242 249 235 239C222 221 225 195 218 183 212 173 218 165 226 169Q232 172 236 182L241 196 246 161Q248 148 257 150 265 151 264 164L262 183 268 160Q271 150 279 153 286 155 283 168L278 191 284 175Q288 166 295 170 301 173 297 188L289 218Q285 232 273 243L267 267Z"/>
+    <path id="star" d="M0-19C2-6 5-2 16 0 5 2 2 6 0 19-2 6-5 2-16 0-5-2-2-6 0-19Z"/>
+  </defs>
+  <g stroke="#151515" stroke-linejoin="round" stroke-linecap="round" stroke-width="6">
+    <g fill="#fafafa" stroke-width="4">
+      <use xlink:href="#star" transform="translate(34 92)"/>
+      <use xlink:href="#star" transform="translate(266 47) scale(.86)"/>
+      <use xlink:href="#star" transform="translate(287 66) scale(.52)"/>
+      <use xlink:href="#star" transform="translate(30 270) scale(.66)"/>
+    </g>
+    <use xlink:href="#sweater" fill="#383838" stroke="#fafafa" stroke-width="15"/>
+    <use xlink:href="#sweater" fill="#383838"/>
+    <path d="M74 288Q90 276 106 276M64 307L67 301M93 345L90 324M212 352L217 328" fill="none" stroke="#717171" stroke-width="5"/>
+    <path d="M97 264Q112 303 157 304 202 303 217 260L192 249H121Z" fill="#212121"/>
+    <path d="M121 225V257L111 260Q124 286 157 287 190 286 203 258L192 254V225Z" fill="#f6f6f6"/>
+    <path d="M125 237V259Q165 277 189 246V229Z" stroke="none" fill="#bcbcbc"/>
+    <path d="M132 332V340M144 324V348M156 317V355M168 324V348M180 332V340" fill="none" stroke="#fafafa" stroke-width="7"/>
+    <g transform="rotate(-7 157 170)">
+      <use xlink:href="#band" fill="#aaa" stroke="#fafafa" stroke-width="15"/>
+      <use xlink:href="#band" fill="#aaa"/>
+      <path d="M76 68C97 45 125 33 158 33S218 44 240 68" fill="none" stroke="#151515" stroke-width="22"/>
+      <path d="M85 59Q113 34 153 33" fill="none" stroke="#717171" stroke-width="5"/>
+      <path d="M72 146C72 100 105 80 158 80S244 108 244 150V173Q244 253 157 253 72 253 72 173Z" fill="#fafafa"/>
+      <use xlink:href="#hair" fill="#151515"/>
+      <path d="M77 120Q78 99 91 87M102 80L107 78M178 90Q190 74 212 77" stroke="#595959" fill="none" stroke-width="5"/>
+      <path d="M109 154Q115 149 122 152M182 151Q190 148 196 153" stroke-width="4.5" fill="none"/>
+      <g stroke="none" fill="#151515">
+        <rect x="110" y="168" width="14" height="22" rx="7"/>
+        <rect x="182" y="168" width="14" height="22" rx="7"/>
+      </g>
+      <path d="M140 199C144 214 163 214 168 199" fill="none"/>
+      <path d="M99 198L96 205M109 199L106 206M204 198L201 205M214 199L211 206" stroke="#aaa" stroke-width="4.5"/>
+      <use xlink:href="#earpiece"/>
+      <use xlink:href="#earpiece" transform="translate(316 0) scale(-1 1)"/>
+    </g>
+    <path d="M53 227C54 259 72 269 83 284 96 302 77 337 111 371" fill="none" stroke="#151515" stroke-width="9"/>
+    <path d="M53 230C54 259 72 269 83 284 96 302 77 337 111 371" fill="none" stroke="#bbb" stroke-width="4"/>
+    <use xlink:href="#sleeve" fill="#474747" stroke="#fafafa" stroke-width="15"/>
+    <use xlink:href="#sleeve" fill="#474747"/>
+    <use xlink:href="#hand" fill="#fafafa" stroke="#fafafa" stroke-width="14"/>
+    <use xlink:href="#hand" fill="#fafafa"/>
+    <path d="M241 196Q252 206 251 220" fill="none" stroke-width="4.5"/>
+    <path d="M226 250Q226 244 233 244L276 251Q282 252 282 258L279 278Q278 284 271 283L229 276Q222 275 223 269Z" fill="#292929"/>
+    <path d="M239 255L237 266M251 257L249 268M263 259L261 270M244 296Q243 314 249 329" fill="none" stroke="#878787" stroke-width="4.5"/>
+  </g>
+</svg>

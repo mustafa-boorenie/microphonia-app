@@ -1,0 +1,27 @@
+English.txt — English swipe keyboard word list
+
+This adaptation of Google Books Ngram data is distributed under the
+Creative Commons Attribution 3.0 Unported License (CC BY 3.0):
+https://creativecommons.org/licenses/by/3.0/
+https://creativecommons.org/licenses/by/3.0/legalcode
+
+Frequency source: Google, Google Books Ngram Viewer Datasets, English
+1-grams, version 20120701. Google licenses the compilation under CC BY 3.0.
+https://storage.googleapis.com/books/ngrams/books/datasetsv3.html
+
+Counts compiled by Peter Norvig for “English Letter Frequency Counts:
+Mayzner Revisited or ETAOIN SRHLDCU”. Norvig summed counts across years
+and capitalizations and retained A–Z words with at least 100,000 mentions.
+https://norvig.com/mayzner.html
+https://norvig.com/google-books-common-words.txt
+
+Spelling filter: Mendel Cooper and Alan Beale, Enhanced North American
+Benchmark LExicon (ENABLE) 1.0, WORD.LST. The authors placed this word
+list in the public domain (see README and README.1ST in the archive).
+https://web.archive.org/web/20000815073537id_/http://personal.riverusers.com/~thegrendel/enable10.zip
+
+Microphonia selected 35,000 words for swipe typing. We filtered the counts
+using ENABLE and a selection of everyday terms, including short words,
+calendar names and technology terms. We excluded profanity and other
+unsuitable suggestions, converted words to lowercase ASCII and removed
+numeric counts. Words remain in descending order of frequency.

@@ -1,0 +1,6 @@
+// Set this to your 10-character Apple Developer Team ID.
+DEVELOPMENT_TEAM =
+FLOW_ID = com.example.flowlocal
+FLOW_GROUP = group.$(FLOW_ID)
+
+#include? "LocalSigning.xcconfig"

@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024" role="img" aria-labelledby="title">
+  <title id="title">microphonia. a lowercase m shaped like a voice waveform.</title>
+  <rect width="1024" height="1024" fill="#101010"/>
+  <g fill="#fafafa">
+    <path d="M205 339a58 58 0 0 1 115-12c25-37 61-55 108-55 54 0 94 24 118 66 28-43 73-66 127-66 91 0 146 65 146 169v197a62 62 0 0 1-124 0V457c0-51-21-77-58-77-39 0-63 32-63 79v263a62 62 0 0 1-124 0V457c0-51-21-77-58-77-39 0-63 32-63 79v179a62 62 0 0 1-124 0Z"/>
+    <rect x="76" y="430" width="83" height="164" rx="41.5"/>
+    <rect x="865" y="430" width="83" height="164" rx="41.5"/>
+  </g>
+</svg>

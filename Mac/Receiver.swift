@@ -1,0 +1,293 @@
+import AppKit
+import ApplicationServices
+import Carbon.HIToolbox
+import LocalLLM
+import Network
+
+@MainActor struct Target {
+  private enum Field {
+    case other(AXUIElement, EditorInput)
+    case own(NSTextView)
+    case terminal(window: AXUIElement)
+  }
+  private let field: Field
+  let pid: pid_t
+  let selection: CFRange
+  let bundle: String
+  private static let terminals: Set = [
+    "com.apple.Terminal", "com.googlecode.iterm2", "com.mitchellh.ghostty", "dev.warp.Warp-Stable",
+    "net.kovidgoyal.kitty", "com.github.wez.wezterm", "org.alacritty",
+  ]
+  // Electron populates the editor's AX tree asynchronously. Ask before the
+  // first hotkey, not after recording, when the original cursor is unknowable.
+  static func prepareEditor(_ app: NSRunningApplication?) {
+    guard let app, app.bundleIdentifier == "com.openai.codex", AXIsProcessTrusted() else { return }
+    let owner = AXUIElementCreateApplication(app.processIdentifier)
+    AXUIElementSetAttributeValue(owner, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+  }
+
+  // `local` is dictation started on this Mac, never the phone. Only it may type into
+  // microphonia's own text boxes, which go through AppKit: querying our own process over AX
+  // from the main thread can stall.
+  static func get(local: Bool = false) throws -> Target {
+    guard let app = NSWorkspace.shared.frontmostApplication else {
+      throw Problem("click in a text field, then try again.")
+    }
+    let bundle = app.bundleIdentifier ?? ""
+    if app.processIdentifier == ProcessInfo.processInfo.processIdentifier {
+      guard local else { throw Problem("focus a text field outside microphonia on your mac.") }
+      guard let view = NSApp.keyWindow?.firstResponder as? NSTextView, view.isEditable,
+        !(view.delegate is NSSecureTextField)
+      else {
+        throw Problem("click in a text box first. to practise, open set up dictation in settings.")
+      }
+      let range = view.selectedRange()
+      return Target(
+        field: .own(view), pid: app.processIdentifier,
+        selection: CFRange(location: range.location, length: range.length), bundle: bundle)
+    }
+    guard AXIsProcessTrusted() else {
+      throw Problem("accessibility is off. open set up dictation in settings to turn it on.")
+    }
+    let owner = AXUIElementCreateApplication(app.processIdentifier)
+    if terminals.contains(bundle) {
+      guard !IsSecureEventInputEnabled() else {
+        throw Problem("secure input is on, as at a password prompt. text stays in history.")
+      }
+      // Output keeps moving a terminal's selection, so only the window is pinned.
+      guard let window = value(owner, kAXFocusedWindowAttribute),
+        CFGetTypeID(window) == AXUIElementGetTypeID()
+      else {
+        throw Problem("click in a terminal window, then try again.")
+      }
+      return Target(
+        field: .terminal(window: window as! AXUIElement), pid: app.processIdentifier,
+        selection: CFRange(location: 0, length: 0), bundle: bundle)
+    }
+    guard let item = value(owner, kAXFocusedUIElementAttribute),
+      CFGetTypeID(item) == AXUIElementGetTypeID()
+    else {
+      throw Problem("no accessible target. text stays in history.")
+    }
+    let el = item as! AXUIElement
+    guard let role = value(el, kAXRoleAttribute) as? String,
+      let route = EditorInput.route(
+        bundle: bundle, role: role, subrole: value(el, kAXSubroleAttribute) as? String,
+        protected: value(el, "AXProtectedContent") as? Bool == true,
+        editable: value(el, "AXEditable") as? Bool, secureInput: IsSecureEventInputEnabled()),
+      let selected = value(el, kAXSelectedTextRangeAttribute),
+      CFGetTypeID(selected) == AXValueGetTypeID()
+    else {
+      throw Problem("secure or unsupported field. choose a standard text editor.")
+    }
+    var range = CFRange(location: 0, length: 0)
+    guard AXValueGetValue(selected as! AXValue, .cfRange, &range),
+      range.location >= 0, range.location != NSNotFound, range.length >= 0
+    else {
+      throw Problem("cannot verify insertion point.")
+    }
+    return Target(field: .other(el, route), pid: app.processIdentifier, selection: range, bundle: bundle)
+  }
+  private static func value(_ obj: AXUIElement, _ key: String) -> CFTypeRef? {
+    var v: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(obj, key as CFString, &v) == .success else { return nil }
+    return v
+  }
+
+  func insert(_ text: String) async throws {
+    let changed = Problem("focus or selection changed. text retained.")
+    let own = if case .own = field { true } else { false }
+    let now = try Target.get(local: own)
+    guard now.pid == pid, selection.location == now.selection.location,
+      selection.length == now.selection.length
+    else { throw changed }
+    switch (field, now.field) {
+    case (.own(let view), .own(let current)) where view === current:
+      view.insertText(text, replacementRange: view.selectedRange())
+    case (.other(let element, .keyboard), .other(let current, .keyboard))
+      where CFEqual(element, current):
+      let chunks = terminalChunks(text, limit: 1)
+      try type(chunks)
+      let sent = String(decoding: chunks.joined(), as: UTF16.self)
+      // Posting a key event doesn't tell us whether the editor accepted it.
+      // Only re-read; a second write could duplicate a delayed or partial edit.
+      for delay in [80, 150, 300] {
+        try await Task.sleep(for: .milliseconds(delay))
+        guard let latest = try? Target.get(), latest.pid == pid,
+          case .other(let focused, .keyboard) = latest.field,
+          CFEqual(element, focused) else { break }
+        if latest.selection.length == 0,
+          let value = Self.value(focused, kAXValueAttribute) as? String,
+          EditorInput.confirmed(sent, in: value, start: selection.location, caret: latest.selection.location)
+        { return }
+      }
+      throw Problem("couldn’t verify insertion. check the chat before copying.")
+    case (.other(let element, .selectedText), .other(let current, .selectedText))
+      where CFEqual(element, current):
+      guard
+        AXUIElementSetAttributeValue(element, kAXSelectedTextAttribute as CFString, text as CFString)
+          == .success
+      else {
+        throw Problem("app rejected insertion. copy from history.")
+      }
+    case (.terminal(let window), .terminal(let current)) where CFEqual(window, current):
+      try type(terminalChunks(text))
+    default: throw changed
+    }
+  }
+  // Web editors may only consume one character from each key event. Neither
+  // chat nor terminals should receive Return, even for a multiline transcript.
+  private func type(_ chunks: [[UInt16]]) throws {
+    let source = CGEventSource(stateID: .privateState)
+    for chunk in chunks {
+      guard let down = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: true),
+        let up = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: false)
+      else {
+        throw Problem("could not type into this app. copy from history.")
+      }
+      down.flags = []
+      up.flags = []
+      down.keyboardSetUnicodeString(stringLength: chunk.count, unicodeString: chunk)
+      down.postToPid(pid)
+      up.postToPid(pid)
+    }
+  }
+}
+
+@MainActor final class Receiver {
+  private var listener: NWListener?
+  private var pending: (UUID, Target, Date)?
+  private var warmup: Task<Void, Never>?
+  private var cleanup: (connection: NWConnection, task: Task<String, Error>)?
+  func start(_ model: Studio) throws {
+    if Key.read() == nil { try rotate() }
+    let settings = NWParameters.tcp
+    settings.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: 8765)
+    let server = try NWListener(using: settings)
+    listener = server
+    server.newConnectionHandler = { [weak self, weak model] conn in
+      Task { @MainActor in
+        guard let self, let model else {
+          conn.cancel()
+          return
+        }
+        conn.stateUpdateHandler = { [weak self, weak conn] state in
+          switch state {
+          case .cancelled, .failed:
+            Task { @MainActor [weak self, weak conn] in
+              if let cleanup = self?.cleanup, cleanup.connection === conn { cleanup.task.cancel() }
+            }
+          default: break
+          }
+        }
+        conn.start(queue: .main)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 12) { conn.cancel() }
+        self.read(conn, Data(), model)
+      }
+    }
+    server.stateUpdateHandler = { [weak model] state in
+      if case .failed(let error) = state {
+        Task { @MainActor in model?.status = error.localizedDescription }
+      }
+    }
+    server.start(queue: .main)
+  }
+  func rotate() throws {
+    try Key.save(UUID().uuidString + UUID().uuidString)
+    pending = nil
+    warmup?.cancel()
+    cleanup?.task.cancel()
+  }
+  private func finishedWarmup() { warmup = nil }
+  private func read(_ c: NWConnection, _ previous: Data, _ model: Studio) {
+    c.receive(minimumIncompleteLength: 1, maximumLength: 65536) {
+      [weak self] data, _, done, error in
+      Task { @MainActor in
+        guard let self, let data, error == nil, let token = Key.read() else {
+          c.cancel()
+          return
+        }
+        let buffer = previous + data
+        let status: String
+        let reply: Reply
+        switch HTTP.parse(buffer, key: token) {
+        case .more:
+          if done { c.cancel() } else { self.read(c, buffer, model) }
+          return
+        case .denied:
+          status = "403 Forbidden"
+          reply = Reply(ok: false, message: "denied.")
+        case .complete(let packet):
+          status = "200 OK"
+          do { reply = try await self.handle(packet, model, c) } catch {
+            reply = Reply(ok: false, message: error.localizedDescription)
+          }
+        }
+        let body = (try? JSONEncoder().encode(reply)) ?? Data()
+        let header =
+          "HTTP/1.1 \(status)\r\nContent-Type: application/json\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n"
+        c.send(content: Data(header.utf8) + body, completion: .contentProcessed { _ in c.cancel() })
+      }
+    }
+  }
+  private func handle(_ p: Wire, _ model: Studio, _ connection: NWConnection) async throws -> Reply {
+    switch p.action {
+    case .ping: return Reply(ok: true, message: "mac paired.")
+    case .prepareCleanup, .cleanup:
+      let unavailable = Reply(ok: false, message: "cleanup unavailable.", id: p.id)
+      guard p.notes == nil, p.baseline == nil, cleanup == nil,
+        !model.busy, model.active == nil, model.comparisonID == nil,
+        let file = ModelStore.installedPreferredFile
+      else { return unavailable }
+      if p.action == .prepareCleanup {
+        guard p.text == nil, p.style == nil else { return unavailable }
+        if warmup == nil {
+          warmup = Task.detached(priority: .utility) { [weak self] in
+            if !Task.isCancelled { await LocalDecoder.shared.warm(model: file) }
+            await self?.finishedWarmup()
+          }
+        }
+        return Reply(ok: true, message: "ready.", id: p.id)
+      }
+      guard let text = p.text, text.utf8.count <= 16_384, text.count <= 1_600,
+        text.contains(where: { !$0.isWhitespace }),
+        let style = p.style, style != .verbatim, style != .custom,
+        let prompt = OpenWhispr.prompt(text, style: style, library: Library())
+      else { return unavailable }
+
+      // Keep the decoder slot until cancellation has actually unwound.
+      let deadline = ProcessInfo.processInfo.systemUptime + 4.5
+      let task = Task.detached(priority: .userInitiated) {
+        try await LocalDecoder.shared.generate(prompt, model: file, deadline: deadline)
+      }
+      cleanup = (connection, task)
+      defer { cleanup = nil }
+      guard let result = try? await task.value, !task.isCancelled,
+        ProcessInfo.processInfo.systemUptime < deadline, result.utf8.count <= 16_384,
+        result.contains(where: { !$0.isWhitespace })
+      else { return unavailable }
+      return Reply(ok: true, message: "cleaned.", id: p.id, cleaned: result)
+    case .sync:
+      guard let notes = p.notes, let base = p.baseline else { throw Problem("invalid sync.") }
+      model.db.merge(notes, baseline: base)
+      try model.persist()
+      return Reply(ok: true, message: "notes synced.", notes: model.db.notes)
+    case .begin, .insert:
+      if model.db.receipts[p.id] != nil { return Reply(ok: true, message: "already inserted.") }
+      if p.action == .begin {
+        pending = (p.id, try Target.get(), Date())
+        return Reply(ok: true, message: "ready.")
+      }
+      guard let (id, target, time) = pending, id == p.id, Date().timeIntervalSince(time) < 600,
+        let text = p.text, !text.isEmpty, text.utf8.count <= 100000
+      else {
+        throw Problem("target expired. refocus and retry.")
+      }
+      pending = nil
+      try await target.insert(text)
+      model.db.receipts[id] = Date()
+      try model.persist()
+      return Reply(ok: true, message: "inserted.")
+    }
+  }
+}
