@@ -594,7 +594,7 @@ struct SettingsView: View {
         choice("dictate.", "record, then copy the result and save it to history.", "mic")
         choice("dictate to scratchpad.", "record into a new note.", "note.text")
         choice(
-          "toggle mac dictation.", "type at your mac’s cursor. pair your mac first.",
+          "toggle remote dictation.", "type at your mac’s cursor. pair your mac first.",
           "desktopcomputer")
         choice("cancel dictation.", "discard the current recording.", "xmark")
         Text(

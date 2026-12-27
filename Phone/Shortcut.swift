@@ -17,7 +17,7 @@ import UIKit
 struct ToggleDictation: AppIntent {
   static var title: LocalizedStringResource = "dictate."
   static var description = IntentDescription(
-    "record on this iphone. the result is copied and saved to history.")
+    "record on this device. the result is copied and saved to history.")
   static var openAppWhenRun: Bool = true
   @MainActor func perform() async throws -> some IntentResult & ProvidesDialog {
     .result(dialog: await dictate(.clipboard))
@@ -25,16 +25,16 @@ struct ToggleDictation: AppIntent {
 }
 struct ToggleNote: AppIntent {
   static var title: LocalizedStringResource = "dictate to scratchpad."
-  static var description = IntentDescription("record on this iphone into a new note.")
+  static var description = IntentDescription("record a new note in scratchpad.")
   static var openAppWhenRun: Bool = true
   @MainActor func perform() async throws -> some IntentResult & ProvidesDialog {
     .result(dialog: await dictate(.note))
   }
 }
 struct ToggleRemote: AppIntent {
-  static var title: LocalizedStringResource = "toggle mac dictation."
+  static var title: LocalizedStringResource = "toggle remote dictation."
   static var description = IntentDescription(
-    "start or finish a dictation at the focused mac cursor.")
+    "start or finish dictating at the cursor on your paired computer.")
   static var openAppWhenRun: Bool = true
   @MainActor func perform() async throws -> some IntentResult & ProvidesDialog {
     .result(dialog: await dictate(.remote))
@@ -59,8 +59,8 @@ struct FlowShortcuts: AppShortcutsProvider {
       intent: ToggleNote(), phrases: ["dictate to scratchpad in \(.applicationName)"],
       shortTitle: "dictate to scratchpad.", systemImageName: "note.text")
     AppShortcut(
-      intent: ToggleRemote(), phrases: ["toggle mac dictation in \(.applicationName)"],
-      shortTitle: "toggle mac dictation.", systemImageName: "desktopcomputer")
+      intent: ToggleRemote(), phrases: ["toggle remote dictation in \(.applicationName)"],
+      shortTitle: "toggle remote dictation.", systemImageName: "desktopcomputer")
     AppShortcut(
       intent: CancelRemote(), phrases: ["cancel dictation in \(.applicationName)"],
       shortTitle: "cancel dictation.", systemImageName: "xmark")
