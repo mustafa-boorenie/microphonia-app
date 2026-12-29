@@ -78,6 +78,11 @@ enum SpeechRepairs {
       #"(?<!\S)(get|have|use|need|want) a like (?=(?:larger|smaller|better|bigger|different|separate|physical) [a-z])"#,
       "$1 a "
     ),
+    // Speech recognition often hears "SQL" as "sequel" before database or security terms.
+    (
+      #"(?i)\bsequel(?: and)? (?=(?:injections?|quer(?:y|ies)|databases?|tables?|servers?|schemas?|statements?|syntax|migrations?)\b)"#,
+      "SQL "
+    ),
   ].map { (try! NSRegularExpression(pattern: $0.0), $0.1) }
 
   static func isProse(_ text: String) -> Bool {
@@ -129,6 +134,10 @@ enum SpeechRepairs {
   // Stutters and restarts, possibly across a hesitation. Words doubled for
   // emphasis or grammar, and spoken numbers, are never treated as stutters.
   private static let gap = #",? +(?:(?:um+|uh+|erm+|ehm+),? +)?"#
+  private static let cutoff = #"(?: *[–—] *| *- +)"#
+  // The filler pass may already have consumed the comma on both sides of "um".
+  private static let retry = "(?:" + gap + "|" + cutoff + #"|(?:\.{3}|…) *|, +I mean,? +)"#
+  private static let continuation = #"(?= +(?!(?:not|never|no|without)\b)[\p{L}\p{N}])"#
   private static let start = #"(?<![\p{L}\p{N}'’_./@+-])"#
   private static let end = #"(?![\p{L}\p{N}'’_]|[./@-]\w)"#
   private static let numbers =
@@ -137,6 +146,8 @@ enum SpeechRepairs {
     "(?!(?:very|really|so|no|yes|yeah|never|too|more|much|many|long|far|ha|go|bye|now|there|well|knock|blah|had|that|her|"
     + numbers + #")(?![\p{L}'’]))"#
   private static let spoken = "(?!(?:" + numbers + #")(?![\p{L}'’]))[\p{L}'’]+"#
+  private static let fragment =
+    meaningful + #"(?!(?:not|if|only|until|while|after|may|might|must)\b)(?-i:([a-z]{1,5}))"#
 
   private static func rule(_ pattern: String, _ template: String) -> (NSRegularExpression, String) {
     (try! NSRegularExpression(pattern: "(?i)" + start + pattern), template)
@@ -148,6 +159,23 @@ enum SpeechRepairs {
     + "(?: +" + spoken + "){1,4})"
 
   private static let stutters = [
+    // A cut-off syllable must be completed by the next word, possibly
+    // after restarting the same lead-in: "Can you se- can you send it?"
+    rule(
+      #"((?:I|we|you|they|he|she|it|can|could|would|will|how|what) (?:[\p{L}'’]+ ){0,3})"#
+        + fragment + cutoff + #"\1(?=\2(?-i:[a-z]))"#, "$1"),
+    rule(fragment + #"(?-i:(?:- +\1)+(?=[a-z]))"#, "$1"),
+    // Keep the modifier from the second attempt. Neither a changed verb
+    // nor a different subject is enough evidence to discard the first.
+    rule(
+      #"((?:I|we|you|they) )(want|wanted|need|needed|plan|planned)(?: to)?"# + retry
+        + #"\1((?:just|really|still|also|actually) \2 to )(?=\p{L})"#, "$1$3"),
+    // The first attempt ends with a dangling article, not an object.
+    // Leave "a" alone: the speaker might be naming a key or a grade.
+    rule(
+      opening + #" (?-i:the|an)"# + retry
+        + #"\1 (?=(?:my|your|our|their|this|these|that|those|me|us|an?|the) )"#,
+      "$1 "),
     // "Send it to John, I mean, send it to Sarah": the same opening, one new word.
     rule(
       #"((?:[\p{L}'’]+ +){3,5})[\p{L}'’]+, +(?:no,? wait|I mean|sorry|scratch that),? +\1(?=\p{L})"#,
@@ -156,13 +184,13 @@ enum SpeechRepairs {
     // stays. Across a pause, only a restart that opens a clause counts: "If they
     // were, they were planning" repeats on purpose.
     rule(
-      #"(?:^|(?<=[.!?,;] )|(?<=\b(?:and|so|but) ))"# + opening + "(?:" + gap + #"\1"# + end
-        + #")+(?= +[\p{L}\p{N}])"#,
+      #"(?:^|(?<=[.!?,;] )|(?<=\b(?:and|so|but) ))"# + opening
+        + "(?:" + retry + #"\1"# + end + ")+" + continuation,
       "$1"),
-    rule(opening + #"(?: +\1"# + end + #")+(?= +[\p{L}\p{N}])"#, "$1"),
+    rule(opening + #"(?: +\1"# + end + ")+" + continuation, "$1"),
     rule(
       #"(I|we|you|they|it|the|an|of|to|for|and|but|because|if|when|with|is|are|was|my|our|your|their|this|can|it['’]s|I['’]m|we['’]re|you['’]re|they['’]re)(?:"#
-        + gap + #"\1"# + end + ")+",
+        + "(?:" + gap + "|" + cutoff + #")\1"# + end + ")+",
       "$1"),
     // Any other word needs a third attempt.
     rule(

@@ -6,11 +6,7 @@ struct SpeechLanguagePicker: View {
   @EnvironmentObject private var s: Studio
 
   static let automaticInfo = "auto detects english, spanish or arabic for each recording."
-  static var automaticDownload: String? {
-    LanguageAssets.installed
-      ? nil
-      : "one-time download: a language detector (~42 MB) plus any missing apple speech files."
-  }
+  static let automaticSetup = "detection is built in. setup only downloads missing apple speech files."
 
   var body: some View {
     Picker("spoken language.", selection: $s.language) {
@@ -36,6 +32,7 @@ private func validSpelling(_ value: String) -> Bool {
 
   struct PhoneVoice: View {
     @EnvironmentObject private var s: Studio
+    @AppStorage("speakerFilterEnabled") private var speakerFilterEnabled = false
     @Environment(\.dynamicTypeSize) private var type
     let open: (SectionID) -> Void
 
@@ -47,6 +44,12 @@ private func validSpelling(_ value: String) -> Bool {
             VStack(spacing: 14) {
               let snippets = s.db.terms.count(where: \.isSnippet)
               let words = s.db.terms.count - snippets
+              NavigationLink {
+                SpeakerSettings().phoneForm()
+              } label: {
+                card(.speaker, speakerFilterEnabled ? "on." : "off.",
+                     "skip other voices when you dictate.")
+              }
               NavigationLink {
                 VoiceTerms(snippets: false)
               } label: {
@@ -127,12 +130,18 @@ private func validSpelling(_ value: String) -> Bool {
   }
 
   private enum VoiceSticker: String, View {
+    case speaker = "voice filter."
     case dictionary = "dictionary."
     case snippets = "snippets."
     case style = "style."
 
     var body: some View {
       switch self {
+      case .speaker:
+        ZStack {
+          Circle().fill(.primary.opacity(0.1)).frame(width: 52, height: 52)
+          Image(systemName: "person.wave.2.fill").font(.system(size: 36))
+        }
       case .dictionary:
         ZStack {
           RoundedRectangle(cornerRadius: 8).fill(.primary.opacity(0.2))
@@ -591,6 +600,13 @@ struct SettingsView: View {
         Text(
           "on an iphone with an action button, open settings › action button › shortcut, choose microphonia., then pick one of these."
         ).font(.callout)
+        choice(
+          "keyboard dictation.",
+          "keep the keyboard open in your chat. press to speak, then press again or tap stop. this shortcut closes the mic after each message, even with always ready selected.",
+          "keyboard")
+        Text(
+          "prepare offline speech once. allow full access for the keyboard and live activities for microphonia. you can also run this shortcut from control center."
+        ).font(.caption).foregroundStyle(.secondary)
         choice("dictate.", "record, then copy the result and save it to history.", "mic")
         choice("dictate to scratchpad.", "record into a new note.", "note.text")
         choice(
@@ -598,7 +614,7 @@ struct SettingsView: View {
           "desktopcomputer")
         choice("cancel dictation.", "discard the current recording.", "xmark")
         Text(
-          "microphonia. opens to record, because ios only starts the mic for an app on screen. press again to finish. prepare offline speech once before the first use."
+          "clipboard, scratchpad and remote dictation open the app. press again to finish."
         ).font(.caption).foregroundStyle(.secondary)
       }.textCase(nil)
     }
@@ -659,9 +675,7 @@ struct SettingsView: View {
         VStack(alignment: .leading, spacing: 5) {
           Text(SpeechLanguagePicker.automaticInfo)
           Text("styles, cleanup, vocabulary and snippets apply only to english.")
-          if s.needsPreparation, let download = SpeechLanguagePicker.automaticDownload {
-            Text(download)
-          }
+          if s.needsPreparation { Text(SpeechLanguagePicker.automaticSetup) }
         }.font(.caption)
       } else if s.language == .english {
         Text("prepare speech after switching. speech recognition uses up to 100 enabled vocabulary phrases. snippets and emails are excluded.")
@@ -775,6 +789,7 @@ struct SettingsView: View {
         }
         let host = s.db.host
         let pairing = try await Client.shared.send(Wire(action: .ping), host: host)
+        s.noteMacReachable(pairing.ok, reason: pairing.ok ? nil : pairing.message)
         s.status = pairing.message
         guard pairing.ok, host == s.db.host else { return }
         UserDefaults.standard.set(host, forKey: "macCleanupHost")
@@ -785,7 +800,10 @@ struct SettingsView: View {
         s.status = reply?.ok == true && reply?.id == probe.id
           ? "mac paired. mac cleanup is ready."
           : "mac paired. mac cleanup is unavailable. cleanup will run on this iphone."
-      } catch { s.status = error.localizedDescription }
+      } catch {
+        s.noteMacReachable(false, reason: error.localizedDescription)
+        s.status = error.localizedDescription
+      }
     }
   #endif
   @ViewBuilder private var connection: some View {

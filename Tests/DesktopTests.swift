@@ -90,44 +90,26 @@ final class DesktopTests: XCTestCase {
 
   func testApproachAndHysteresis() {
     var bar = BarProximity()
-    XCTAssertFalse(bar.update(x: 190, y: 20))
-    XCTAssertTrue(bar.update(x: -64, y: 40))
-    XCTAssertTrue(bar.update(x: 108, y: 50))
-    XCTAssertFalse(bar.update(x: 110, y: 110))
-    XCTAssertFalse(bar.update(x: 100, y: 40))
+    XCTAssertFalse(bar.update(x: 120, y: 20))
+    XCTAssertTrue(bar.update(x: -44, y: 20))
+    XCTAssertTrue(bar.update(x: 70, y: 40))
+    XCTAssertFalse(bar.update(x: 90, y: 70))
+    XCTAssertFalse(bar.update(x: 60, y: 20))
     XCTAssertTrue(bar.update(x: 0, y: 0))
-    XCTAssertFalse(bar.update(x: 0, y: -45))
+    XCTAssertFalse(bar.update(x: 0, y: -30))
   }
 
-  func testOnlyVisibleControlsReceiveClicks() {
+  func testOnlyHoverPillReceivesClicksAndRecordingIsKeyboardOnly() {
     XCTAssertNil(BarLayout.resting.hit(x: 0, y: 4))
-    XCTAssertNil(BarLayout.passive.hit(x: 0, y: 20))
-    let tools = BarLayout.actions(scratchpad: true)
-    XCTAssertEqual(tools.hit(x: -33, y: 15), .dictate)
-    XCTAssertEqual(tools.hit(x: 10, y: 15), .recordNote)
-    XCTAssertEqual(tools.hit(x: 43, y: 15), .openScratchpad)
-    for (x, y) in [(-6, 15), (27, 15), (57, 1), (-57, 29), (-33, 46), (0, -1)] {
-      XCTAssertNil(tools.hit(x: Double(x), y: Double(y)))
-    }
-  }
-
-  func testHidingScratchpadRecentersRemainingButtons() {
-    let tools = BarLayout.actions(scratchpad: false)
-    XCTAssertEqual(tools.targets.map(\.action), [.dictate, .recordNote])
-    XCTAssertEqual(tools.hit(x: -16.5, y: 15), .dictate)
-    XCTAssertEqual(tools.hit(x: 26.5, y: 15), .recordNote)
-    XCTAssertNil(tools.hit(x: 43, y: 15))
-    XCTAssertNil(tools.hit(x: -43, y: 15))
-  }
-
-  func testRecordingMeterAndRecoveryMessagePassThrough() {
-    XCTAssertEqual(BarLayout.recording.hit(x: -90, y: 22), .cancel)
-    XCTAssertEqual(BarLayout.recording.hit(x: 90, y: 22), .stop)
-    XCTAssertNil(BarLayout.recording.hit(x: 0, y: 22))
-    XCTAssertTrue(BarBox.contains(x: 150, y: BarBox.bottom + 1, height: 120))
-    XCTAssertFalse(BarBox.contains(x: 0, y: BarBox.bottom - 1, height: 120))
-    XCTAssertFalse(BarBox.contains(x: 0, y: BarBox.bottom + 121, height: 120))
-    XCTAssertFalse(BarBox.contains(x: 0, y: BarBox.bottom, height: 0))
+    XCTAssertNil(BarLayout.passive.hit(x: 0, y: 14))
+    XCTAssertEqual(BarLayout.hover.hit(x: 0, y: 8), .dictate)
+    XCTAssertNil(BarLayout.hover.hit(x: 40, y: 8))
+    XCTAssertNil(BarLayout.hover.hit(x: 0, y: 30))
+    // Recording has no physical stop or cancel buttons; keyboard stops and Esc cancels.
+    XCTAssertTrue(BarLayout.recording.targets.isEmpty)
+    XCTAssertNil(BarLayout.recording.hit(x: -90, y: 14))
+    XCTAssertNil(BarLayout.recording.hit(x: 0, y: 14))
+    XCTAssertNil(BarLayout.recording.hit(x: 90, y: 14))
   }
 
   func testShortcutCollisionsUsePhysicalKeysAndKeepPreviousSettings() {
@@ -249,6 +231,28 @@ final class DesktopTests: XCTestCase {
     XCTAssertEqual(press.down(idle: false, at: 60), .stop)
     XCTAssertEqual(press.up(at: 61), .none)
     XCTAssertEqual(press.down(idle: true, at: 62), .start)
+  }
+
+  func testRapidRightOptionDoubleTapThenLoneTapAndHold() {
+    var press = TalkPress()
+    XCTAssertEqual(press.down(idle: true, at: 0), .start)
+    XCTAssertEqual(press.up(at: 0.025), .wait)
+    XCTAssertEqual(press.down(idle: false, at: 0.030), .latch)
+    XCTAssertEqual(press.down(idle: false, at: 0.045), .none)  // Repeat, not a third press.
+    XCTAssertEqual(press.up(at: 0.055), .none)
+    XCTAssertTrue(press.engaged)
+    XCTAssertEqual(press.down(idle: false, at: 0.150), .stop)
+    XCTAssertEqual(press.up(at: 0.175), .none)
+
+    XCTAssertEqual(press.down(idle: true, at: 0.300), .start)
+    XCTAssertEqual(press.up(at: 0.325), .wait)
+    XCTAssertFalse(press.expire(at: 0.380))  // The first tap's deadline, not this tap's.
+    XCTAssertTrue(press.expire(at: 0.680))
+
+    XCTAssertEqual(press.down(idle: true, at: 0.800), .start)
+    XCTAssertEqual(press.down(idle: false, at: 1.050), .none)
+    XCTAssertEqual(press.up(at: 1.150), .stop)
+    XCTAssertFalse(press.engaged)
   }
 
   func testLoneTapExpiresOnce() {

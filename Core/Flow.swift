@@ -370,6 +370,7 @@ enum Clean {
     (#"(?i)\blike, you know, +"#, ""),
     (#"(?i) +and\. +and "#, " and "),
     (#"(?i), +(um+|uh+|erm+|ehm+), +"#, " "),
+    (#"(?i)(?:^|(?<=[.!?] ))(?:um+|uh+|erm+|ehm+)\. +(?=\p{L})"#, ""),
     (#"(?i)(?:^|(?<=\s)|(?<=,))(?:um+|uh+|erm+|ehm+)\b(?![./@_-]\w)[, ]*"#, ""),
     (
       #"(?i)\b(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday),\s*(?:I mean|sorry|rather|no,? wait),?\s+(?=(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)\b)"#,
@@ -437,7 +438,7 @@ enum Clean {
       "$1"
     ),
     (
-      #"(?i)\b((?:can|could|would|will) you|(?:I|we|they) (?:need|want|think|should|can|have|would|will)(?: to)?|I am|it is|in the|to the|for the|of the|on the|with the)(?:[, ]+\1)+\b"#,
+      #"(?i)\b((?:can|could|would|will) you|(?:I|we|they) (?:need|want|think|should|can|have|would|will)(?: to)?|I am|it is|in the|to the|for the|of the|on the|with the)(?:[, ]+\1)+\b(?!['’]t| +(?:not|never)\b)"#,
       "$1"
     ),
     (
@@ -1083,16 +1084,65 @@ enum Clean {
     (#"(?m)(^|[.?!] +)(So|Now|Also), +"#, "$1$2 "),
   ].map { (try! NSRegularExpression(pattern: $0.0), $0.1) }
 
-  private static let splitMacBook = try! NSRegularExpression(pattern: #"(?i)\bmac\h+book(?=s?\b)"#)
+  // After a pause, require a noun continuation. "Mac, book the room"
+  // and "Turn on the Mac. Book it today." are separate instructions.
+  private static let splitMacBook = try! NSRegularExpression(
+    pattern: #"(?i)(?<![\w./@+-])mac(?:\h+|"#
+      + #"(?:,|\.{1,3}|…|[–—])\h+(?=books?(?:$|[,;:!?‘’']|\.(?!\w)|"#
+      + #"\h+(?:pro|air|is|are|was|were|has|have|had|can|will|won['’]t|does|doesn['’]t|at|on|in|for|with|to|and|but|or|from|yesterday|today)\b))"#
+      + #"|\?\h+(?=book\h+(?:pro|air)\b))book(?=s?(?![\w]|[./@+-]\w))"#)
+
+  // Leave the ordinary noun “railway” alone unless the recognizer split it.
+  private static let splitProducts = try! NSRegularExpression(
+    pattern: #"(?i)(?<![\w./@+-])(?:cloud\h*fl(?:are|air)|rail\h+way|git\h+(?:hub|lab)|tail\h+scale|chat\h+gpt|open\h+ai)(?!\w|[./@+-]\w)"#)
+  private static let productNames = Dictionary(
+    uniqueKeysWithValues: (DeveloperVocabulary.common + ["Railway"]).map { ($0.lowercased(), $0) })
 
   // Apply casing last: cleanup, safety checks and abbreviation detection need the
   // original case. Snippets and literals skip punctuation edits but not casing.
-  static func styled(_ text: String, style: Style, preservePunctuation: Bool = false) -> String {
+  static func styled(
+    _ text: String, style: Style, preservePunctuation: Bool = false, terms: [Term] = []
+  ) -> String {
     guard style != .verbatim else { return text }
     var output = text
     if !preservePunctuation, text.range(of: "mac", options: .caseInsensitive) != nil {
-      output = splitMacBook.stringByReplacingMatches(
-        in: text, range: NSRange(text.startIndex..., in: text), withTemplate: "MacBook")
+      let range = NSRange(text.startIndex..., in: text)
+      if command.firstMatch(in: text, range: range) == nil,
+        quotation.firstMatch(in: text, range: range) == nil,
+        splitMacBook.firstMatch(in: text, range: range) != nil
+      {
+        // Respect scoped dictionary spellings, including an intentional
+        // two-word spelling produced by an earlier inline substitution.
+        let enabled = terms.lazy.filter { $0.applies(to: style) }
+        let spelling = enabled.compactMap(\.spelling).first {
+          $0.caseInsensitiveCompare("mac book") == .orderedSame
+            || $0.caseInsensitiveCompare("macbook") == .orderedSame
+        } ?? enabled.first {
+          $0.phrase.caseInsensitiveCompare("mac book") == .orderedSame && $0.spelling != nil
+        }?.spelling ?? "MacBook"
+        output = splitMacBook.stringByReplacingMatches(
+          in: text, range: range, withTemplate: NSRegularExpression.escapedTemplate(for: spelling))
+      }
+    }
+    if !preservePunctuation, style != .medical {
+      let range = NSRange(output.startIndex..., in: output)
+      let matches = splitProducts.matches(in: output, range: range)
+      if !matches.isEmpty, command.firstMatch(in: output, range: range) == nil,
+        quotation.firstMatch(in: output, range: range) == nil
+      {
+        let repaired = NSMutableString(string: output)
+        for match in matches.reversed() {
+          let original = repaired.substring(with: match.range)
+          let key = original.filter { !$0.isWhitespace }.lowercased()
+          guard let name = productNames[key == "cloudflair" ? "cloudflare" : key] else { continue }
+          let custom = terms.lazy.filter { $0.applies(to: style) }.compactMap(\.spelling).first {
+            $0.caseInsensitiveCompare(name) == .orderedSame ||
+              $0.caseInsensitiveCompare(original) == .orderedSame
+          }
+          repaired.replaceCharacters(in: match.range, with: custom ?? name)
+        }
+        output = repaired as String
+      }
     }
     guard style == .veryCasual else { return output }
     return (preservePunctuation ? output : chatPunctuation(output)).lowercased()

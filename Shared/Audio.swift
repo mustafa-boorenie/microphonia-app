@@ -3,6 +3,10 @@ import Accelerate
 import Foundation
 import FoundationModels
 import Speech
+#if os(macOS)
+  import AudioToolbox
+  import CoreAudio
+#endif
 
 #if !APPLE_CLEANUP && !LOCAL_CLEANUP
   import LocalLLM
@@ -103,6 +107,8 @@ enum SpeechEngine {
       try await analyzer.analyzeSequence(from: AVAudioFile(forReading: url))
     }
   }
+
+
   // Shared by saved files and live audio. `analyze` feeds the analyzer and returns where it ended.
   fileprivate static func transcribe(
     dictation: Bool, vocabulary: [String], language: SpeechLanguage = .english,
@@ -113,7 +119,7 @@ enum SpeechEngine {
     let consumer = Task { try await transcriber.transcript() }
     defer { consumer.cancel() }
     do {
-      if !vocabulary.isEmpty {
+      if language == .english, !vocabulary.isEmpty {
         let context = AnalysisContext()
         context.contextualStrings = [.general: vocabulary]
         try await analyzer.setContext(context)
@@ -281,7 +287,9 @@ enum SpeechEngine {
       }
       output += left + chosen + right
     }
-    output = Clean.styled(output, style: style)
+    output = OpenWhispr.finish(
+      output, for: text, style: style, library: library,
+      usedModel: engines.contains("Apple Intelligence"))
     return (output, engines.sorted().joined(separator: " + "), state)
   }
 
@@ -385,7 +393,8 @@ final class LiveSpeech: Sendable {
 
   init(
     dictation: Bool, vocabulary: [String], language: SpeechLanguage = .english,
-    previous: SpeechLanguage = .english
+    previous: SpeechLanguage = .english,
+    onEnglishDetected: (@Sendable () -> Void)? = nil
   ) {
     let (stream, input) = AsyncStream.makeStream(of: OwnedPCM.self)
     self.input = input
@@ -397,6 +406,7 @@ final class LiveSpeech: Sendable {
           throw Problem("automatic language detection requires the app’s local model.")
         #else
           spoken = language.resolved(code: try await frames.identify(), previous: previous)
+          if spoken == .english { onEnglishDetected?() }
         #endif
       }
       try Task.checkCancellation()
@@ -491,31 +501,274 @@ final class Mic: @unchecked Sendable {
       self.live = live
     }
   }
-  private let engine = AVAudioEngine()
   private let lock = NSLock()
   // Gain, file writes and the live recognizer run here in buffer order, off the audio thread.
   private let writer = DispatchQueue(label: "microphonia.audio", qos: .userInitiated)
   private var take: Take?
-  private var tapped = false
-  var running: Bool { engine.isRunning }
   var meter: Float { lock.withLock { take?.peak ?? 0 } }
   #if os(macOS)
-    // Core Audio can take long enough to open or close the mic to stall the bar,
-    // so the Mac runs every engine call on this queue.
+    // AudioQueue binds directly to a single input device (no CoreAudio aggregate device),
+    // never triggers Bluetooth HFP mode switches, and starts in ~16 ms once pre-allocated.
+    private static let pcmFormat = AVAudioFormat(
+      standardFormatWithSampleRate: 48_000, channels: 1)!
+    private static let bufferFrames: UInt32 = 2048
+    private static let bufferCount = 4
     private let queue = DispatchQueue(label: "microphonia.mic", qos: .userInitiated)
+    private var audioQueue: AudioQueueRef?
+    private var audioBuffers = [AudioQueueBufferRef]()
+    private var currentDeviceUID: String?
+    private var isRunning = false
+    var running: Bool { lock.withLock { isRunning } }
+
+    deinit { disposeQueue() }
+
     func start(live: LiveSpeech?) async throws {
       try await withCheckedThrowingContinuation { done in
         queue.async { done.resume(with: Result { try self.record(live) }) }
       }
     }
-    // Allocate ahead of the next recording. No audio runs, and the mic stays closed, until start().
-    func prepare() { queue.async { self.allocate() } }
-    private func allocate() {
-      guard !running else { return }
-      let format = engine.inputNode.outputFormat(forBus: 0)
-      if format.sampleRate > 0 && format.channelCount > 0 { engine.prepare() }
+
+    // Pre-allocate the AudioQueue for the preferred input device without opening the mic,
+    // so the next dictation starts in ~16 ms.
+    func prepare() {
+      queue.async { _ = try? self.ensureQueue() }
+    }
+
+    func resetAfterWake() {
+      queue.async {
+        self.disposeQueue()
+        _ = try? self.ensureQueue()
+      }
+    }
+
+    func warm() throws {
+      try queue.sync {
+        guard !running else { return }
+        let q = try ensureQueue()
+        enqueueAll(q)
+        lock.withLock { isRunning = true }
+        if AudioQueueStart(q, nil) != noErr {
+          lock.withLock { isRunning = false }
+          throw Problem("microphone unavailable.")
+        }
+      }
+    }
+
+    private func disposeQueue() {
+      lock.withLock { isRunning = false }
+      if let q = audioQueue {
+        AudioQueueStop(q, true)
+        AudioQueueDispose(q, true)
+        audioQueue = nil
+      }
+      audioBuffers.removeAll()
+      currentDeviceUID = nil
+    }
+
+    private func ensureQueue() throws -> AudioQueueRef {
+      let targetUID = Self.preferredInputDeviceUID()
+      if let existing = audioQueue, currentDeviceUID == targetUID {
+        return existing
+      }
+      disposeQueue()
+      var asbd = AudioStreamBasicDescription(
+        mSampleRate: 48_000,
+        mFormatID: kAudioFormatLinearPCM,
+        mFormatFlags: kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked,
+        mBytesPerPacket: 4,
+        mFramesPerPacket: 1,
+        mBytesPerFrame: 4,
+        mChannelsPerFrame: 1,
+        mBitsPerChannel: 32,
+        mReserved: 0)
+      var created: AudioQueueRef?
+      let status = AudioQueueNewInput(
+        &asbd, Self.inputCallback, Unmanaged.passUnretained(self).toOpaque(), nil, nil, 0, &created)
+      guard status == noErr, let q = created else {
+        throw Problem("microphone unavailable.")
+      }
+      if let targetUID {
+        var cfUID: CFString = targetUID as CFString
+        _ = withUnsafePointer(to: &cfUID) { ptr in
+          AudioQueueSetProperty(
+            q, kAudioQueueProperty_CurrentDevice, ptr, UInt32(MemoryLayout<CFString>.size))
+        }
+      }
+      let byteSize = Self.bufferFrames * UInt32(MemoryLayout<Float>.size)
+      var allocated = [AudioQueueBufferRef]()
+      allocated.reserveCapacity(Self.bufferCount)
+      for _ in 0..<Self.bufferCount {
+        var buf: AudioQueueBufferRef?
+        guard AudioQueueAllocateBuffer(q, byteSize, &buf) == noErr, let buf else {
+          AudioQueueDispose(q, true)
+          throw Problem("microphone unavailable.")
+        }
+        allocated.append(buf)
+      }
+      audioQueue = q
+      audioBuffers = allocated
+      currentDeviceUID = targetUID
+      return q
+    }
+
+    private func enqueueAll(_ q: AudioQueueRef) {
+      for buf in audioBuffers {
+        AudioQueueEnqueueBuffer(q, buf, 0, nil)
+      }
+    }
+
+    private static let inputCallback: AudioQueueInputCallback = {
+      userData, aq, buffer, _, _, _ in
+      guard let userData else { return }
+      let mic = Unmanaged<Mic>.fromOpaque(userData).takeUnretainedValue()
+      mic.handleAudioQueueBuffer(aq, buffer)
+    }
+
+    private func handleAudioQueueBuffer(_ aq: AudioQueueRef, _ buffer: AudioQueueBufferRef) {
+      let frames = Int(buffer.pointee.mAudioDataByteSize) / MemoryLayout<Float>.size
+      if frames > 0,
+        let pcm = AVAudioPCMBuffer(
+          pcmFormat: Self.pcmFormat, frameCapacity: AVAudioFrameCount(frames)),
+        let dst = pcm.floatChannelData?[0]
+      {
+        pcm.frameLength = AVAudioFrameCount(frames)
+        memcpy(dst, buffer.pointee.mAudioData, frames * MemoryLayout<Float>.size)
+        receiveOwned(pcm)
+      }
+      if running {
+        AudioQueueEnqueueBuffer(aq, buffer, 0, nil)
+      }
+    }
+
+    // AirPods and other Bluetooth headsets force Core Audio into a slow, low-bandwidth
+    // HFP mode that drops audio to mono and often delivers silence during the switch.
+    // Prefer the Mac's built-in microphone when the system default input is Bluetooth.
+    private static func preferredInputDeviceUID() -> String? {
+      var defaultAddr = AudioObjectPropertyAddress(
+        mSelector: kAudioHardwarePropertyDefaultInputDevice,
+        mScope: kAudioObjectPropertyScopeGlobal,
+        mElement: kAudioObjectPropertyElementMain)
+      var current = AudioDeviceID(kAudioObjectUnknown)
+      var size = UInt32(MemoryLayout<AudioDeviceID>.size)
+      guard AudioObjectGetPropertyData(
+        AudioObjectID(kAudioObjectSystemObject), &defaultAddr, 0, nil, &size, &current) == noErr,
+        current != kAudioObjectUnknown
+      else { return nil }
+      if isBluetooth(current), let builtIn = builtInInputDevice() {
+        return deviceUID(of: builtIn)
+      }
+      return deviceUID(of: current)
+    }
+
+    private static func deviceUID(of device: AudioDeviceID) -> String? {
+      var addr = AudioObjectPropertyAddress(
+        mSelector: kAudioDevicePropertyDeviceUID,
+        mScope: kAudioObjectPropertyScopeGlobal,
+        mElement: kAudioObjectPropertyElementMain)
+      var value: Unmanaged<CFString>?
+      var size = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
+      guard AudioObjectGetPropertyData(device, &addr, 0, nil, &size, &value) == noErr,
+        let uid = value?.takeRetainedValue()
+      else { return nil }
+      return uid as String
+    }
+
+    private static func transportType(of device: AudioDeviceID) -> UInt32? {
+      var addr = AudioObjectPropertyAddress(
+        mSelector: kAudioDevicePropertyTransportType,
+        mScope: kAudioObjectPropertyScopeGlobal,
+        mElement: kAudioObjectPropertyElementMain)
+      var value: UInt32 = 0
+      var size = UInt32(MemoryLayout<UInt32>.size)
+      guard AudioObjectGetPropertyData(device, &addr, 0, nil, &size, &value) == noErr else {
+        return nil
+      }
+      return value
+    }
+
+    private static func isBluetooth(_ device: AudioDeviceID) -> Bool {
+      guard let type = transportType(of: device) else { return false }
+      return type == kAudioDeviceTransportTypeBluetooth
+        || type == kAudioDeviceTransportTypeBluetoothLE
+    }
+
+    private static func builtInInputDevice() -> AudioDeviceID? {
+      var listAddr = AudioObjectPropertyAddress(
+        mSelector: kAudioHardwarePropertyDevices,
+        mScope: kAudioObjectPropertyScopeGlobal,
+        mElement: kAudioObjectPropertyElementMain)
+      var size: UInt32 = 0
+      guard AudioObjectGetPropertyDataSize(
+        AudioObjectID(kAudioObjectSystemObject), &listAddr, 0, nil, &size) == noErr, size > 0
+      else { return nil }
+      var devices = Array(
+        repeating: AudioDeviceID(0), count: Int(size) / MemoryLayout<AudioDeviceID>.size)
+      guard AudioObjectGetPropertyData(
+        AudioObjectID(kAudioObjectSystemObject), &listAddr, 0, nil, &size, &devices) == noErr
+      else { return nil }
+      for id in devices where transportType(of: id) == kAudioDeviceTransportTypeBuiltIn {
+        var alive: UInt32 = 0
+        var aliveSize = UInt32(MemoryLayout<UInt32>.size)
+        var aliveAddr = AudioObjectPropertyAddress(
+          mSelector: kAudioDevicePropertyDeviceIsAlive,
+          mScope: kAudioObjectPropertyScopeGlobal,
+          mElement: kAudioObjectPropertyElementMain)
+        if AudioObjectHasProperty(id, &aliveAddr),
+          AudioObjectGetPropertyData(id, &aliveAddr, 0, nil, &aliveSize, &alive) == noErr,
+          alive == 0
+        { continue }
+        var cfgAddr = AudioObjectPropertyAddress(
+          mSelector: kAudioDevicePropertyStreamConfiguration,
+          mScope: kAudioObjectPropertyScopeInput,
+          mElement: kAudioObjectPropertyElementMain)
+        var cfgSize: UInt32 = 0
+        guard AudioObjectGetPropertyDataSize(id, &cfgAddr, 0, nil, &cfgSize) == noErr, cfgSize > 0
+        else { continue }
+        let raw = UnsafeMutableRawPointer.allocate(
+          byteCount: Int(cfgSize), alignment: MemoryLayout<AudioBufferList>.alignment)
+        defer { raw.deallocate() }
+        guard AudioObjectGetPropertyData(id, &cfgAddr, 0, nil, &cfgSize, raw) == noErr else {
+          continue
+        }
+        let buffers = UnsafeMutableAudioBufferListPointer(
+          raw.assumingMemoryBound(to: AudioBufferList.self))
+        if buffers.reduce(0, { $0 + Int($1.mNumberChannels) }) > 0 { return id }
+      }
+      return nil
+    }
+
+    private func record(_ live: LiveSpeech?) throws {
+      do {
+        let idle = !running
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("Flow-\(UUID()).caf")
+        let file = try AVAudioFile(forWriting: url, settings: Self.pcmFormat.settings)
+        lock.withLock { take = Take(file, live) }
+        if idle {
+          var q = try ensureQueue()
+          enqueueAll(q)
+          lock.withLock { isRunning = true }
+          if AudioQueueStart(q, nil) != noErr {
+            // Reallocate once if the device changed or woke from sleep.
+            disposeQueue()
+            q = try ensureQueue()
+            enqueueAll(q)
+            lock.withLock { isRunning = true }
+            guard AudioQueueStart(q, nil) == noErr else {
+              disposeQueue()
+              lock.withLock { take = nil }
+              throw Problem("microphone unavailable.")
+            }
+          }
+        }
+      } catch {
+        live?.cancel()
+        throw error
+      }
     }
   #else
+    private var engine = AVAudioEngine()
+    private var tapped = false
+    var running: Bool { lock.withLock { engine.isRunning } }
     // A ready keyboard keeps audio input open. iOS otherwise silences even
     // typing haptics for that entire window. Suppress them during actual takes.
     private var keyboardArmed = false
@@ -526,45 +779,81 @@ final class Mic: @unchecked Sendable {
       if keyboardArmed { typingFeedback(false) }
       try record(live)
     }
-  #endif
-  func warm() throws {
-    if running { return }
-    try attach()
-    try engine.start()
-    #if os(iOS)
+    func warm() throws {
+      if running { return }
+      let active = try attach().engine
+      try active.start()
       keyboardArmed = true
       typingFeedback(true)
-    #endif
-  }
-  private func attach() throws {
-    #if os(iOS)
+    }
+    private func attach() throws -> (engine: AVAudioEngine, format: AVAudioFormat) {
       let session = AVAudioSession.sharedInstance()
       try session.setCategory(.playAndRecord, mode: .measurement, options: [.defaultToSpeaker])
       try session.setActive(true)
-    #endif
-    let node = engine.inputNode
-    let format = node.outputFormat(forBus: 0)
-    guard format.sampleRate > 0, format.channelCount > 0 else {
-      throw Problem("microphone unavailable.")
-    }
-    if tapped {
-      node.removeTap(onBus: 0)
-      tapped = false
-    }
-    node.installTap(onBus: 0, bufferSize: 2048, format: format) { [weak self] buffer, _ in
-      self?.receive(buffer)
-    }
-    tapped = true
-  }
-  private func receive(_ buffer: AVAudioPCMBuffer) {
-    lock.withLock {
-      // The engine reuses its buffer, so keep a copy.
-      guard let take, buffer.frameLength > 0 else { return }
-      guard let copy = buffer.copy() as? AVAudioPCMBuffer else {
-        writer.async { take.failed = true }
-        return
+      let active = lock.withLock { engine }
+      if !active.isRunning { active.reset() }
+      let node = active.inputNode
+      let hardware = node.inputFormat(forBus: 0)
+      let format = node.outputFormat(forBus: 0)
+      guard hardware.sampleRate > 0, hardware.channelCount > 0,
+        format.sampleRate > 0, format.channelCount > 0
+      else {
+        throw Problem("microphone unavailable.")
       }
-      let owned = OwnedPCM(buffer: copy)
+      if tapped {
+        node.removeTap(onBus: 0)
+        tapped = false
+      }
+      node.installTap(onBus: 0, bufferSize: 2048, format: nil) { [weak self] buffer, _ in
+        self?.receive(buffer)
+      }
+      tapped = true
+      return (active, format)
+    }
+    private func receive(_ buffer: AVAudioPCMBuffer) {
+      lock.withLock {
+        // The engine reuses its buffer, so keep a copy.
+        guard let take, buffer.frameLength > 0 else { return }
+        guard let copy = buffer.copy() as? AVAudioPCMBuffer else {
+          writer.async { take.failed = true }
+          return
+        }
+        let owned = OwnedPCM(buffer: copy)
+        writer.async {
+          let copy = owned.buffer
+          let peak = take.gain.apply(copy)
+          self.lock.withLock { take.peak = min(1, peak * 5) }
+          do { try take.file.write(from: copy) } catch { take.failed = true }
+          take.live?.feed(copy)
+        }
+      }
+    }
+    // The file is open before an idle engine starts, so the first buffers are kept.
+    private func record(_ live: LiveSpeech?) throws {
+      do {
+        let idle = !running
+        let active: AVAudioEngine
+        let format: AVAudioFormat
+        if idle {
+          (active, format) = try attach()
+        } else {
+          active = lock.withLock { engine }
+          format = active.inputNode.outputFormat(forBus: 0)
+        }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("Flow-\(UUID()).caf")
+        let file = try AVAudioFile(forWriting: url, settings: format.settings)
+        lock.withLock { take = Take(file, live) }
+        if idle { try active.start() }
+      } catch {
+        live?.cancel()
+        throw error
+      }
+    }
+  #endif
+  private func receiveOwned(_ buffer: AVAudioPCMBuffer) {
+    lock.withLock {
+      guard let take, buffer.frameLength > 0 else { return }
+      let owned = OwnedPCM(buffer: buffer)
       writer.async {
         let copy = owned.buffer
         let peak = take.gain.apply(copy)
@@ -572,21 +861,6 @@ final class Mic: @unchecked Sendable {
         do { try take.file.write(from: copy) } catch { take.failed = true }
         take.live?.feed(copy)
       }
-    }
-  }
-  // The file is open before an idle engine starts, so the first buffers are kept.
-  private func record(_ live: LiveSpeech?) throws {
-    do {
-      let idle = !running
-      if idle { try attach() }
-      let url = FileManager.default.temporaryDirectory.appendingPathComponent("Flow-\(UUID()).caf")
-      let file = try AVAudioFile(
-        forWriting: url, settings: engine.inputNode.outputFormat(forBus: 0).settings)
-      lock.withLock { take = Take(file, live) }
-      if idle { try engine.start() }
-    } catch {
-      live?.cancel()
-      throw error
     }
   }
   func finish() -> Capture? {
@@ -628,15 +902,20 @@ final class Mic: @unchecked Sendable {
   }
   private func shutDown() {
     discard()  // A start still in flight at close() opens its file after the first discard.
-    engine.stop()
-    if tapped {
-      engine.inputNode.removeTap(onBus: 0)
-      tapped = false
-    }
     #if os(iOS)
+      let current = lock.withLock { engine }
+      current.stop()
+      if tapped {
+        current.inputNode.removeTap(onBus: 0)
+        tapped = false
+      }
       try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
     #else
-      allocate()
+      // Stop immediately (~2 ms) while keeping the AudioQueue allocated for ~16 ms next start.
+      lock.withLock { isRunning = false }
+      if let q = audioQueue {
+        AudioQueueStop(q, true)
+      }
     #endif
   }
 }

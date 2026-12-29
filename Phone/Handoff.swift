@@ -34,14 +34,14 @@ private struct KeyboardSetup: View {
   @State private var problem: String?
 
   var body: some View {
-    TimelineView(.explicit([s.armedUntil ?? .now])) { _ in
+    TimelineView(.explicit([s.alwaysReady ? Date.now : (s.armedUntil ?? .now)])) { _ in
       screen(at: Date())
     }
   }
 
   private func screen(at now: Date) -> some View {
     let idleMic = s.armedUntil != nil && !s.busy && s.active == nil
-    let expired = s.armedUntil.map { $0 <= now } ?? false
+    let expired = !s.alwaysReady && (s.armedUntil.map { $0 <= now } ?? false)
     return GeometryReader { geometry in
       ScrollView {
         VStack(spacing: 24) {
@@ -67,8 +67,12 @@ private struct KeyboardSetup: View {
           } else if let expiry = s.armedUntil {
             badge("mic.fill")
             heading("keyboard mic is ready.")
-            Text(timerInterval: now...expiry, countsDown: true)
-              .font(.title.monospacedDigit()).accessibilityHint("time left to start")
+            if s.alwaysReady {
+              Text("mic on until stopped.").font(.headline)
+            } else {
+              Text(timerInterval: now...expiry, countsDown: true)
+                .font(.title.monospacedDigit()).accessibilityHint("time left to start")
+            }
             Text("switch back to your writing app. tap the text field, choose the microphonia. keyboard with the globe key, then tap the mic.")
               .font(.title3).fixedSize(horizontal: false, vertical: true)
             Image(systemName: "globe").font(.title).accessibilityHidden(true)
@@ -88,24 +92,28 @@ private struct KeyboardSetup: View {
               .onChange(of: s.language) { _, _ in preparing = true }
               if s.language == .automatic {
                 Text(SpeechLanguagePicker.automaticInfo).font(.footnote).foregroundStyle(.secondary)
-              } else if let download = SpeechLanguagePicker.automaticDownload {
-                Text("choosing auto starts a \(download)").font(.footnote).foregroundStyle(.secondary)
+              } else {
+                Text(SpeechLanguagePicker.automaticSetup).font(.footnote).foregroundStyle(.secondary)
               }
             }
           }
-          Spacer(minLength: 12)
-          Button {
-            if s.armedUntil != nil, s.active == nil, !s.busy { s.cancel() }
-            dismiss()
-          } label: {
-            Text(idleMic ? "turn off mic." : "close.")
-              .font(.headline).frame(maxWidth: .infinity, minHeight: 54)
-              .foregroundStyle(PhoneTheme.card).background(Color.primary, in: Capsule())
-          }.buttonStyle(.plain)
         }
         .frame(maxWidth: 440)
         .padding(24).frame(maxWidth: .infinity, minHeight: geometry.size.height)
       }
+    }
+    .safeAreaInset(edge: .bottom) {
+      Button {
+        if s.armedUntil != nil, s.active == nil, !s.busy { s.cancel() }
+        dismiss()
+      } label: {
+        Text(idleMic ? "turn off mic." : "close.")
+          .font(.headline).frame(maxWidth: .infinity, minHeight: 54)
+          .foregroundStyle(PhoneTheme.card).background(Color.primary, in: Capsule())
+      }
+      .buttonStyle(.plain).frame(maxWidth: 440)
+      .padding(.horizontal, 24).padding(.vertical, 8)
+      .background(PhoneTheme.paper)
     }
     .background(PhoneTheme.paper.ignoresSafeArea())
     .multilineTextAlignment(.center)
@@ -138,6 +146,7 @@ struct KeyboardDuration: View {
       Text("5 min.").tag(5)
       Text("15 min.").tag(15)
       Text("1 hour.").tag(60)
+      Text("always ready · mic stays on.").tag(Studio.alwaysReadyMinutes)
     }
   }
 }
@@ -147,12 +156,20 @@ struct KeyboardWindow: View {
 
   var body: some View {
     VStack(spacing: 12) {
+      Text("to dictate without switching apps or leaving the mic on, set up keyboard dictation in settings → action button.")
+        .font(.footnote).multilineTextAlignment(.center)
       Text("keyboard mic duration.").font(.subheadline.weight(.medium))
-      KeyboardDuration().pickerStyle(.segmented)
-      Text(s.armMinutes == 0
-        ? "go back within 30 seconds. for more than one message, choose a timer here or in the keyboard’s sliders menu."
-        : "dictate again without reopening the app. the mic and orange dot stay on for \(s.armMinutes) minutes after each recording.")
-        .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
+      KeyboardDuration().pickerStyle(.menu).labelsHidden()
+      Group {
+        if s.alwaysReady {
+          Text("the mic and orange dot stay on between messages. idle audio is discarded. turn off the mic here or in the keyboard’s sliders menu. if iOS interrupts or closes the app, turn it on again.")
+        } else if s.armMinutes == 0 {
+          Text("go back within 30 seconds. for more messages, choose a timer or always ready here or in the keyboard’s sliders menu.")
+        } else {
+          Text("dictate again without reopening the app. the mic and orange dot stay on for \(s.armMinutes) minutes after each recording.")
+        }
+      }
+      .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
     }
   }
 }

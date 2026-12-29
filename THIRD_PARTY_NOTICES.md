@@ -1,8 +1,16 @@
 # Third-party notices
 
-Microphonia's license does not replace the licenses below. The inference runtime and keyboard word list ship with the corresponding app targets. The model weights do not ship in the repository or app.
+Microphonia's license does not replace the licenses below.
 
 ## Bundled components
+
+### Speaker matching — CAM++
+
+The iPhone app includes the unchanged [CAM++ Core ML conversion](https://huggingface.co/aufklarer/CamPlusPlus-Speaker-CoreML/tree/c3cbd83f0c1028cf753b3e3e67639854218206a1) of the 3D-Speaker model from Alibaba DAMO Academy, distributed under the [Apache License 2.0](Shared/Apache-2.0.txt). Used only for local speaker matching.
+
+### Spoken language identification — VoxLingua107
+
+`Shared/VoxLingua107.mlpackage` is an unchanged copy of [Rony Fadel's Core ML conversion](https://huggingface.co/ronyfadel/voxlingua107-coreml/tree/45b2dc580e321f6cf2a4d97f87b3fa6321f23c27) of the [SpeechBrain ECAPA-TDNN model](https://huggingface.co/speechbrain/lang-id-voxlingua107-ecapa), both under the [Apache License 2.0](Shared/Apache-2.0.txt). Xcode compiles the package for the iPhone and Mac apps, not the keyboard or widget. Credit: SpeechBrain (Ravanelli et al.) and the VoxLingua107 dataset (Valk and Alumäe, 2021).
 
 ### Local inference
 
@@ -122,8 +130,6 @@ OpenWhispr publishes both models under the [GNU Affero General Public License v3
 
 OpenWhispr fine-tuned, preference-optimized, merged and quantized Alibaba Cloud's [Qwen3.5-0.8B](https://huggingface.co/Qwen/Qwen3.5-0.8B) and [Qwen3.5-2B](https://huggingface.co/Qwen/Qwen3.5-2B) ([Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0)). See the model cards for training-data credits and changes.
 
-### Spoken language identification — VoxLingua107
-
-Automatic language selection downloads [Rony Fadel's Core ML conversion](https://huggingface.co/ronyfadel/voxlingua107-coreml/tree/45b2dc580e321f6cf2a4d97f87b3fa6321f23c27) of the [SpeechBrain ECAPA-TDNN model](https://huggingface.co/speechbrain/lang-id-voxlingua107-ecapa), both under the [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0). Microphonia assembles and compiles the package on device. Credit: SpeechBrain (Ravanelli et al.) and the VoxLingua107 dataset (Valk and Alumäe, 2021).
+### Apple speech and cleanup
 
 Apple supplies and manages the speech transcription assets and Apple Intelligence model through the operating system. They are not part of the third-party downloads above.

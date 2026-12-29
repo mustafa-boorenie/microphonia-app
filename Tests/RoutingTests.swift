@@ -12,6 +12,8 @@ final class RoutingTests: XCTestCase {
     XCTAssertEqual(auto.resolved(code: nil, previous: next), .arabic)
     XCTAssertEqual(auto.resolved(code: "en", previous: next), .english)
     XCTAssertEqual(SpeechLanguage.spanish.resolved(code: "en", previous: next), .spanish)
+    XCTAssertEqual(SpeechLanguage.english.resolved(code: "ar", previous: next), .english)
+    XCTAssertEqual(auto.resolved(code: nil, previous: .english), .english)
   }
 
   func testNeverDropBoundaryText() {
@@ -47,6 +49,58 @@ final class RoutingTests: XCTestCase {
     ]
     XCTAssertEqual(db.speechVocabulary, ["Tailscale"])
   }
+  func testDeveloperHintsPrioritizePersonalSpellingAndDeduplicateIgnoringCase() {
+    let hints = DeveloperVocabulary.hints(
+      ["MyProject", "myproject", "Github", "OtherProject"], style: .veryCasual, coding: true)
+    XCTAssertEqual(Array(hints.prefix(3)), ["MyProject", "Github", "OtherProject"])
+    XCTAssertEqual(Set(hints.map { $0.lowercased() }).count, hints.count)
+  }
+
+  func testDeveloperHintsCapPersonalAndCombinedVocabularyAt100() {
+    let personal = (1...101).map { "Project\($0)" }
+    let expected = Array(personal.prefix(100))
+    XCTAssertEqual(DeveloperVocabulary.hints(personal, style: .developer, coding: false), expected)
+    let combined = DeveloperVocabulary.hints(
+      Array(personal.prefix(99)), style: .veryCasual, coding: true)
+    XCTAssertEqual(combined.count, 100)
+    XCTAssertEqual(combined.prefix(99), personal.prefix(99))
+  }
+
+  func testCodingContextOrDeveloperStyleEnablesDeveloperVocabulary() {
+    let terminal = DeveloperVocabulary.hints([], style: .veryCasual, coding: true)
+    let developer = DeveloperVocabulary.hints([], style: .developer, coding: false)
+    for term in ["Railway", "Cloudflare", "Kubernetes", "PostgreSQL", "GitHub"] {
+      XCTAssertTrue(terminal.contains(term), "Missing terminal hint: \(term)")
+      XCTAssertTrue(developer.contains(term), "Missing developer hint: \(term)")
+    }
+    let natural = DeveloperVocabulary.hints([], style: .natural, coding: false)
+    XCTAssertTrue(natural.contains("Microphonia"))
+    XCTAssertTrue(natural.contains("SQL"))
+    XCTAssertFalse(natural.contains("Railway"))
+    XCTAssertFalse(natural.contains("Kubernetes"))
+  }
+
+  func testSequelRepairsToSQLOnlyInDatabaseOrSecurityContext() {
+    XCTAssertEqual(
+      SpeechRepairs.apply("Check for any sequel and injections that were possible."),
+      "Check for any SQL injections that were possible.")
+    XCTAssertEqual(
+      SpeechRepairs.apply("Run a sequel query on the sequel database."),
+      "Run a SQL query on the SQL database.")
+    XCTAssertEqual(
+      SpeechRepairs.apply("I liked the sequel to that movie."),
+      "I liked the sequel to that movie.")
+  }
+
+  func testVerbatimAndMedicalKeepOnlyPersonalHintsEvenWhenCoding() {
+    let personal = ["MyProject", "Cloudflare"]
+    for style in [Style.verbatim, .medical] {
+      for coding in [false, true] {
+        XCTAssertEqual(DeveloperVocabulary.hints(personal, style: style, coding: coding), personal)
+      }
+    }
+  }
+
   func testHonorific() {
     XCTAssertEqual(
       Clean.basic("I spoke to Dr. like Smith about it."), "I spoke to Dr. Smith about it.")
@@ -86,5 +140,37 @@ final class RoutingTests: XCTestCase {
     let readings = (1...25).map { Double($0) }
     XCTAssertEqual(RunStats.percentile(readings, 0.95), 24)
     XCTAssertEqual(RunStats.percentile([], 0.95), nil)
+  }
+
+  func testTailnetFailureDiagnosesSpecificCauses() {
+    let host = "Mac.Tailnet.ts.net "
+    let cases = [
+      TailnetFailure.describe(statusCode: 403, host: host),
+      TailnetFailure.describe(statusCode: 404, host: host),
+      TailnetFailure.describe(statusCode: 502, host: host),
+      TailnetFailure.describe(statusCode: 500, host: host),
+      TailnetFailure.describe(URLError(.cannotFindHost), host: host),
+      TailnetFailure.describe(URLError(.cannotConnectToHost), host: host),
+      TailnetFailure.describe(URLError(.timedOut), host: host),
+      TailnetFailure.describe(URLError(.notConnectedToInternet), host: host),
+      TailnetFailure.describe(URLError(.serverCertificateUntrusted), host: host),
+      TailnetFailure.timedOut(host: host),
+    ]
+    for message in cases {
+      XCTAssertFalse(message.contains("127.0.0.1"), message)
+      XCTAssertFalse(message.contains("8765"), message)
+      XCTAssertFalse(message.contains("http "), message)
+      XCTAssertFalse(message.contains("tailscale serve"), message)
+      XCTAssertFalse(message.contains("ts.net"), message)
+    }
+    XCTAssertTrue(TailnetFailure.describe(statusCode: 403).contains("pair again"))
+    XCTAssertTrue(TailnetFailure.describe(statusCode: 502).contains("open microphonia"))
+    XCTAssertTrue(
+      TailnetFailure.suggestsTailscaleApp(for: TailnetFailure.describe(URLError(.cannotFindHost))))
+    XCTAssertTrue(TailnetFailure.suggestsTailscaleApp(for: TailnetFailure.timedOut()))
+    XCTAssertFalse(
+      TailnetFailure.suggestsTailscaleApp(
+        for: TailnetFailure.describe(URLError(.notConnectedToInternet))))
+    XCTAssertEqual(TailnetFailure.describe(URLError(.cancelled)), "cancelled.")
   }
 }

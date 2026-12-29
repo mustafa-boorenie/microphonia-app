@@ -4,16 +4,16 @@ import Foundation
 struct BarProximity {
   private(set) var near = false
   mutating func update(x: Double, y: Double) -> Bool {
-    near = abs(x) <= (near ? 130 : 84) && y >= -24 && y <= (near ? 88 : 56)
+    near = abs(x) <= (near ? 84 : 50) && y >= -18 && y <= (near ? 54 : 32)
     return near
   }
 }
 
 enum BarAction {
-  case dictate, recordNote, openScratchpad, cancel, stop
+  case dictate
 }
 
-// Use the same capsule bounds to draw the buttons and to let clicks reach
+// Use the same capsule bounds to draw the hit region and to let clicks reach
 // the window behind the transparent, nonactivating panel.
 struct BarTarget {
   let action: BarAction
@@ -32,44 +32,19 @@ struct BarTarget {
 
 enum BarLayout: Equatable {
   case resting
-  case actions(scratchpad: Bool)
+  case hover
   case recording, passive
 
   var targets: [BarTarget] {
     switch self {
-    case .resting, .passive: return []
-    case .actions(let scratchpad):
-      // 50 pt microphone and 30 pt circles, with 3 pt of space between buttons.
-      let left = -(scratchpad ? 116.0 : 83.0) / 2
-      var buttons = [
-        BarTarget(action: .dictate, x: left + 25, y: 15, width: 50, height: 30),
-        BarTarget(action: .recordNote, x: left + 68, y: 15, width: 30, height: 30),
-      ]
-      if scratchpad {
-        buttons.append(
-          BarTarget(action: .openScratchpad, x: left + 101, y: 15, width: 30, height: 30))
-      }
-      return buttons
-    case .recording:
-      return [
-        BarTarget(action: .cancel, x: -90, y: 22, width: 34, height: 34),
-        BarTarget(action: .stop, x: 90, y: 22, width: 34, height: 34),
-      ]
+    case .resting, .recording, .passive: return []
+    case .hover:
+      return [BarTarget(action: .dictate, x: 0, y: 8, width: 52, height: 18)]
     }
   }
 
   func hit(x: Double, y: Double) -> BarAction? {
     targets.first { $0.contains(x: x, y: y) }?.action
-  }
-}
-
-// The box above the bar for dictation with nowhere to go. Its height follows the text.
-enum BarBox {
-  static let width = 312.0
-  static let bottom = 52.0
-
-  static func contains(x: Double, y: Double, height: Double) -> Bool {
-    height > 0 && abs(x) <= width / 2 && y >= bottom && y <= bottom + height
   }
 }
 

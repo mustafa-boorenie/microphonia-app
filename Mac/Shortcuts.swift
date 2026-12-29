@@ -71,6 +71,7 @@ extension TalkKey {
   private var trust: NSObjectProtocol?
   private var modifier: UInt16?
   private var press = TalkPress()
+  private var tapExpiry: Task<Void, Error>?
   private var pressed = Set<Action>()
   private let signature: UInt32 = 0x4D50_484E
 
@@ -104,7 +105,8 @@ extension TalkKey {
           return OSStatus(eventNotHandledErr)
         }
         let down = GetEventKind(event) == UInt32(kEventHotKeyPressed)
-        DispatchQueue.main.async { Shortcuts.shared.perform(action, down) }
+        let time = GetEventTime(event)
+        DispatchQueue.main.async { Shortcuts.shared.perform(action, down, at: time) }
         return noErr
       }, 2, &specs, nil, &handler)
     if result != noErr { error = "keyboard shortcut service unavailable." }
@@ -128,8 +130,12 @@ extension TalkKey {
     resetPress()
     let mask: NSEvent.EventTypeMask = [.flagsChanged, .otherMouseDown, .otherMouseUp]
     if let global = NSEvent.addGlobalMonitorForEvents(
-      matching: mask,
+      matching: [mask, .keyDown],
       handler: { [weak self] e in
+        if e.type == .keyDown {
+          if e.keyCode == 53, Studio.shared.active != nil { Studio.shared.cancel() }
+          return
+        }
         self?.observe(e)
       })
     {
@@ -146,6 +152,10 @@ extension TalkKey {
         }
         if self.testing && e.type == .keyDown && e.keyCode == 53 {
           self.test(false)
+          return nil
+        }
+        if e.type == .keyDown && e.keyCode == 53 && Studio.shared.active != nil {
+          Studio.shared.cancel()
           return nil
         }
         if e.type != .keyDown && e.type != .leftMouseDown { self.observe(e) }
@@ -279,17 +289,25 @@ extension TalkKey {
         guard key.kind == .modifier, key.code == UInt32(event.keyCode),
           let (mask, _) = TalkKey.modifiers[event.keyCode]
         else { continue }
-        perform(action, event.modifierFlags.contains(mask))
+        perform(action, event.modifierFlags.contains(mask), at: event.timestamp)
       } else if key.kind == .mouse && key.code == UInt32(event.buttonNumber) {
-        perform(action, event.type == .otherMouseDown)
+        perform(action, event.type == .otherMouseDown, at: event.timestamp)
       }
     }
   }
-  func resetPress() {
+  private func cancelTapExpiry() {
+    tapExpiry?.cancel()
+    tapExpiry = nil
+  }
+  private func cancelHold() {
+    cancelTapExpiry()
     press.cancel()
+  }
+  func resetPress() {
+    cancelHold()
     pressed.removeAll()
   }
-  private func perform(_ action: Action, _ down: Bool) {
+  private func perform(_ action: Action, _ down: Bool, at time: TimeInterval) {
     guard TalkBindings.canDispatch(editing: editing, pendingSwap: swapOffer) else { return }
     if testing && check.consume(action, down: down) { return }
     let s = Studio.shared
@@ -303,28 +321,32 @@ extension TalkKey {
         if s.active == nil { s.showScratchpad() }
         return
       }
-      press.cancel()
+      cancelHold()
       Task { await s.toggle(.cursor) }
     } else {
-      let now = ProcessInfo.processInfo.systemUptime
-      switch down ? press.down(idle: !s.busy && s.active == nil, at: now) : press.up(at: now) {
+      switch down ? press.down(idle: !s.busy && s.active == nil, at: time) : press.up(at: time) {
       case .start:
         Task {
           guard press.engaged, s.active == nil else { return }
           await s.toggle(.cursor)
-          if s.active != .cursor { press.cancel() }
+          if s.active != .cursor { cancelHold() }
         }
       case .stop:
         guard s.active == .cursor else { return }
         Task { if s.active == .cursor { await s.toggle(.cursor) } }
       case .wait:
-        Task {
-          try? await Task.sleep(for: .seconds(TalkPress.window + 0.02))
-          if press.expire(at: ProcessInfo.processInfo.systemUptime), s.active == .cursor {
+        // Measure the press by event time, but give queued input a full window after delivery.
+        let delay = TalkPress.window + 0.02
+        tapExpiry = Task {
+          try await Task.sleep(for: .seconds(delay))
+          try Task.checkCancellation()
+          tapExpiry = nil
+          if press.expire(at: time + delay), s.active == .cursor {
             s.cancel(quietly: true)
           }
         }
-      case .latch, .none: break
+      case .latch: cancelTapExpiry()
+      case .none: break
       }
     }
   }
@@ -479,7 +501,6 @@ struct ShortcutFeedback: View {
 
 struct DesktopPreferences: View {
   @ObservedObject private var keys = Shortcuts.shared
-  @AppStorage("barScratchpad") private var scratchpad = true
   @AppStorage("quietOutput") private var quiet = true
   @AppStorage("pausePlayers") private var pause = true
   @EnvironmentObject private var studio: Studio
@@ -533,10 +554,6 @@ struct DesktopPreferences: View {
       }
     }
     .modifier(ShortcutCapture())
-
-    Section("dictation bar.") {
-      Toggle("show scratchpad button.", isOn: $scratchpad)
-    }
 
     Section("audio while recording.") {
       Toggle("silence mac output.", isOn: $quiet)

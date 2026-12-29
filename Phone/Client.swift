@@ -3,8 +3,17 @@ import Synchronization
 
 final class Client: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
   static let shared = Client()
-  private static let session = URLSession(
-    configuration: .ephemeral, delegate: shared, delegateQueue: nil)
+  private static let session: URLSession = {
+    let config = URLSessionConfiguration.ephemeral
+    config.timeoutIntervalForRequest = 8
+    config.timeoutIntervalForResource = 15
+    config.waitsForConnectivity = false
+    return URLSession(configuration: config, delegate: shared, delegateQueue: nil)
+  }()
+  private struct TaskSlot {
+    var task: URLSessionDataTask?
+    var cancelled = false
+  }
   func urlSession(
     _ session: URLSession, task: URLSessionTask,
     willPerformHTTPRedirection response: HTTPURLResponse,
@@ -12,24 +21,90 @@ final class Client: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
   ) {
     completionHandler(nil)
   }
-  fileprivate func request(host: String) -> URLRequest? {
+  fileprivate func request(host: String, timeout: TimeInterval = 8) -> URLRequest? {
     guard let url = TailnetEndpoint.url(host), let token = Key.read() else { return nil }
-    var req = URLRequest(url: url, timeoutInterval: 8)
+    var req = URLRequest(url: url, timeoutInterval: timeout)
     req.httpMethod = "POST"
     req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
     req.setValue("application/json", forHTTPHeaderField: "Content-Type")
     return req
   }
-  func send(_ message: Wire, host: String) async throws -> Reply {
-    guard var req = request(host: host) else {
-      throw Problem("enter the mac’s .ts.net hostname, optional port and pairing key.")
+  func send(_ message: Wire, host: String, timeout: TimeInterval = 8) async throws -> Reply {
+    guard var req = request(host: host, timeout: timeout) else {
+      throw Problem("pair your mac in settings first.")
     }
     req.httpBody = try JSONEncoder().encode(message)
-    let (data, response) = try await Self.session.data(for: req)
-    guard (response as? HTTPURLResponse)?.statusCode == 200 else {
-      throw Problem("check tailscale serve and the pairing key.")
+    let (data, response) = try await perform(req, host: host, timeout: timeout)
+    let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+    guard status == 200 else {
+      throw Problem(TailnetFailure.describe(statusCode: status, host: host))
     }
-    return try JSONDecoder().decode(Reply.self, from: data)
+    do {
+      return try JSONDecoder().decode(Reply.self, from: data)
+    } catch {
+      throw Problem("couldn’t reach your mac. check your mac connection in settings.")
+    }
+  }
+
+  // URLRequest.timeoutInterval only limits idle gaps; enforce a hard wall-clock deadline
+  // and abort the underlying socket immediately on timeout or caller cancellation.
+  private func perform(
+    _ req: URLRequest, host: String, timeout: TimeInterval
+  ) async throws -> (Data, URLResponse) {
+    let slot = Mutex(TaskSlot())
+    let cancelTask = {
+      slot.withLock { state -> URLSessionDataTask? in
+        state.cancelled = true
+        defer { state.task = nil }
+        return state.task
+      }?.cancel()
+    }
+    return try await withThrowingTaskGroup(of: (Data, URLResponse).self) { group in
+      group.addTask {
+        try await withTaskCancellationHandler {
+          try await withCheckedThrowingContinuation { continuation in
+            let task = Self.session.dataTask(with: req) { data, response, error in
+              slot.withLock { $0.task = nil }
+              if let error {
+                continuation.resume(throwing: error)
+              } else if let data, let response {
+                continuation.resume(returning: (data, response))
+              } else {
+                continuation.resume(throwing: URLError(.unknown))
+              }
+            }
+            let shouldRun = slot.withLock { state -> Bool in
+              if state.cancelled || Task.isCancelled { return false }
+              state.task = task
+              return true
+            }
+            if shouldRun {
+              task.resume()
+            } else {
+              continuation.resume(throwing: CancellationError())
+            }
+          }
+        } onCancel: {
+          cancelTask()
+        }
+      }
+      group.addTask {
+        try await Task.sleep(for: .seconds(timeout))
+        cancelTask()
+        throw Problem(TailnetFailure.timedOut(host: host))
+      }
+      defer { group.cancelAll() }
+      do {
+        guard let result = try await group.next() else {
+          throw Problem(TailnetFailure.timedOut(host: host))
+        }
+        return result
+      } catch {
+        if Task.isCancelled { throw CancellationError() }
+        if error is Problem { throw error }
+        throw Problem(TailnetFailure.describe(error, host: host))
+      }
+    }
   }
 
   // Bound even a chunked or compressed reply, without limiting normal note sync.

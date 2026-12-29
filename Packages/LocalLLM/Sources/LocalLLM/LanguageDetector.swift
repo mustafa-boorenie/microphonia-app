@@ -18,9 +18,32 @@ public actor LanguageDetector {
       // The keyboard's host app also predicts in the background.
       configuration.computeUnits = .cpuOnly
     #endif
-    let loaded = try MLModel(contentsOf: LanguageAssets.modelURL, configuration: configuration)
+    guard let url = Bundle.main.url(forResource: "VoxLingua107", withExtension: "mlmodelc")
+    else { throw Failure.missingModel }
+    let loaded = try MLModel(contentsOf: url, configuration: configuration)
     model = loaded
     return loaded
+  }
+
+  /// Check the bundled model during setup, not after the first recording.
+  public func prepare() throws {
+    _ = try load()
+
+    // Previous releases compiled the model on device. Remove only this detector's
+    // cache and unfinished detector downloads, never the user's cleanup model.
+    let fm = FileManager.default
+    let folder = URL.applicationSupportDirectory.appending(path: "FlowLocal/Models")
+    guard let items = try? fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+    else { return }
+    for item in items {
+      if item.lastPathComponent.hasPrefix("voxlingua107-"), item.pathExtension == "mlmodelc" {
+        try? fm.removeItem(at: item)
+      } else if UUID(uuidString: item.lastPathComponent) != nil,
+        (try? fm.contentsOfDirectory(atPath: item.path)) == ["Detector.mlpackage"]
+      {
+        try? fm.removeItem(at: item)
+      }
+    }
   }
 
   /// Takes 16 kHz mono PCM. Silence or an ambiguous recording has no language.
@@ -55,19 +78,34 @@ public actor LanguageDetector {
       scores.count == 107, scores.dataType == .float32
     else { throw Failure.invalidOutput }
 
-    // Indices in VoxLingua107.labels.json. Compare only supported languages: short
-    // words may spread probability across many of the other 104 labels.
-    let english = exp(scores[20].doubleValue)
-    let spanish = exp(scores[22].doubleValue)
-    let arabic = exp(scores[3].doubleValue)
+    // Indices in VoxLingua107.labels.json.
+    return Self.supportedCode(
+      english: exp(scores[20].doubleValue), spanish: exp(scores[22].doubleValue),
+      arabic: exp(scores[3].doubleValue), galician: exp(scores[29].doubleValue))
+  }
+
+  static func supportedCode(
+    english: Double, spanish: Double, arabic: Double, galician: Double
+  ) -> String? {
+    let total = english + spanish + arabic
     let best = max(english, spanish, arabic)
-    guard best > 0.55 * (english + spanish + arabic) else { return nil }
+    guard best > 0.55 * total else { return nil }
+    // VoxLingua often puts Spanish speech under Galician. Only use that
+    // evidence if Spanish also clearly beats both other supported languages.
+    if best < 0.10 {
+      return galician > 0.40 && spanish > 0.95 * total ? "es" : nil
+    }
     if best == english { return "en" }
     return best == spanish ? "es" : "ar"
   }
 
   private enum Failure: LocalizedError {
-    case invalidOutput
-    var errorDescription: String? { "the language detector returned an invalid result." }
+    case missingModel, invalidOutput
+    var errorDescription: String? {
+      switch self {
+      case .missingModel: "the language detector is missing. reinstall the app or select a language."
+      case .invalidOutput: "the language detector returned an invalid result."
+      }
+    }
   }
 }

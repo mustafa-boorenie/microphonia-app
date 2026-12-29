@@ -18,7 +18,8 @@ enum HTTP {
       guard fields[name] == nil else { return .denied }
       fields[name] = parts[1].trimmingCharacters(in: .whitespaces)
     }
-    guard fields["authorization"] == "Bearer \(key)", fields["transfer-encoding"] == nil,
+    guard let auth = fields["authorization"], constantTimeEqual(auth, "Bearer \(key)"),
+      fields["transfer-encoding"] == nil,
       let n = Int(fields["content-length"] ?? ""), (1...4_194_304).contains(n)
     else { return .denied }
     let body = data[boundary.upperBound...]
@@ -27,6 +28,15 @@ enum HTTP {
       return .denied
     }
     return .complete(message)
+  }
+
+  private static func constantTimeEqual(_ lhs: String, _ rhs: String) -> Bool {
+    let a = Array(lhs.utf8)
+    let b = Array(rhs.utf8)
+    guard a.count == b.count else { return false }
+    var diff: UInt8 = 0
+    for i in 0..<a.count { diff |= a[i] ^ b[i] }
+    return diff == 0
   }
 }
 
@@ -48,5 +58,51 @@ enum TailnetEndpoint {
       components.port = Int(port)
     }
     return components.url
+  }
+}
+
+enum TailnetFailure {
+  static func describe(statusCode: Int, host: String = "") -> String {
+    switch statusCode {
+    case 403:
+      return "your mac didn’t recognize this iphone. pair again in settings."
+    case 404:
+      return "couldn’t connect to your mac. check your mac connection in settings."
+    case 502, 503, 504:
+      return "open microphonia on your mac and try again."
+    default:
+      return "couldn’t reach your mac. try again."
+    }
+  }
+
+  static func describe(_ error: Error, host: String = "") -> String {
+    if let urlError = error as? URLError {
+      switch urlError.code {
+      case .cancelled:
+        return "cancelled."
+      case .timedOut:
+        return timedOut(host: host)
+      case .notConnectedToInternet, .networkConnectionLost, .dataNotAllowed:
+        return "your iphone appears to be offline."
+      case .cannotFindHost, .dnsLookupFailed:
+        return "turn on tailscale on your iphone to connect to your mac."
+      case .cannotConnectToHost:
+        return "couldn’t connect to your mac. check your mac connection in settings."
+      case .secureConnectionFailed, .serverCertificateUntrusted, .serverCertificateHasBadDate,
+        .serverCertificateHasUnknownRoot, .serverCertificateNotYetValid:
+        return "couldn’t connect securely to your mac. check tailscale and try again."
+      default:
+        break
+      }
+    }
+    return "couldn’t reach your mac. try again."
+  }
+
+  static func timedOut(host: String = "") -> String {
+    "couldn’t reach your mac. make sure it’s awake and tailscale is on."
+  }
+
+  static func suggestsTailscaleApp(for message: String) -> Bool {
+    message.localizedCaseInsensitiveContains("tailscale")
   }
 }

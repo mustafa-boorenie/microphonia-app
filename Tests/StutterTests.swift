@@ -26,6 +26,63 @@ final class StutterTests: XCTestCase {
     }
   }
 
+  func testShortRestartsAcrossRulesAndModelEdits() async {
+    for (spoken, expected) in [
+      ("Um. I was tr- I was trying to call you.", "i was trying to call you"),
+      ("I keep st- st- stumbling over this.", "i keep stumbling over this"),
+      ("Can you se- can you send me the link?", "can you send me the link?"),
+      ("I need to, I just need to check it.", "i just need to check it"),
+      ("Can you send the, uh, can you send me the address?", "can you send me the address?"),
+      ("I was thinking— I was thinking we could go.", "i was thinking we could go"),
+      ("I was trying to, I mean, I was trying to call.", "i was trying to call"),
+      ("We need to get a like better charger.", "we need to get a better charger"),
+      ("I was thinking, I was thinking we could go.", "i was thinking we could go"),
+    ] {
+      XCTAssertEqual(rules(spoken, style: .veryCasual), expected, spoken)
+      let echo = await OpenWhispr.edit(spoken, style: .veryCasual, library: Library()) { _ in
+        spoken
+      }
+      XCTAssertEqual(echo.text, expected, spoken)
+      XCTAssertEqual(echo.engine, OpenWhispr.name, spoken)
+      let rejected = await OpenWhispr.edit(spoken, style: .veryCasual, library: Library()) { _ in
+        "Unrelated."
+      }
+      XCTAssertEqual(rejected.text, expected, spoken)
+      XCTAssertEqual(rejected.engine, "Rules (guard)", spoken)
+    }
+  }
+
+  func testAcceptedModelFinishRepairsEchoesWithoutLosingPreferences() {
+    let spoken = "I was thinking, I was thinking we could meet at noon."
+    var library = Library()
+    func finish(_ style: Style) -> String {
+      OpenWhispr.finish(spoken, for: spoken, style: style, library: library, usedModel: true)
+    }
+    XCTAssertEqual(finish(.natural), "I was thinking we could meet at noon.")
+    XCTAssertEqual(finish(.veryCasual), "i was thinking we could meet at noon")
+    for style in [Style.developer, .medical, .verbatim] {
+      XCTAssertEqual(finish(style), spoken)
+    }
+    library.instructions[Style.natural.rawValue] = "Keep pauses and repetitions."
+    XCTAssertEqual(finish(.natural), spoken)
+  }
+
+  func testInterruptedWordsNeedMatchingEvidence() {
+    for spoken in [
+      "I want to, I still need to check it.", "I need to, we just need to check it.",
+      "I want to go, I just want to stay.", "I might, I might not.",
+      "I can, I can’t, it depends on the day.", "We should, we should not.",
+      "I was tr- I was planning to call.", "I said no- nobody can change that.",
+      "The measurement is ten- tenths of a unit.", "He bought a can-can dress.",
+      "The file is in client_id. I was tr- I was trying to open it.",
+      "We need to get the receipt, we need to get the box.",
+      "I need A, I need the B key too.",
+      "She said “I was tr- I was trying to call you.”",
+    ] {
+      XCTAssertEqual(rules(spoken), spoken)
+    }
+  }
+
   func testMeaningfulRepeatsSurviveRulesAndGuard() async {
     for text in [
       "It was very, very good.", "No, no, keep it.", "I had had enough of it.",
@@ -53,6 +110,8 @@ final class StutterTests: XCTestCase {
         "Starting and stopping is not the same."
       ),
       ("We need to, we need to fix the the bar.", "We need to fix the bar."),
+      ("Can you se- can you send it?", "Can you send it?"),
+      ("I need to, I just need to check it.", "I just need to check it."),
       ("Can we, um, can we move the meeting to to three?", "Can we move the meeting to three?"),
       (
         "I was thinking, I was thinking we could meet on Tuesday, no wait, Wednesday.",
@@ -106,6 +165,18 @@ final class StutterTests: XCTestCase {
     XCTAssertEqual(Style.veryCasual.rawValue, "Very Casual")
   }
 
+  func testSplitRailwayAndCloudflareFollowStyleAndRespectPaths() {
+    let input = "Deploy to Rail Way and Cloud Flare."
+    XCTAssertEqual(rules(input, style: .veryCasual), "deploy to railway and cloudflare")
+    XCTAssertEqual(rules("Cloud Flair", style: .veryCasual), "cloudflare")
+    XCTAssertEqual(rules(input, style: .verbatim), input)
+    for spoken in [
+      "Meet me at the railway station.", "Open /tmp/Rail Way.pdf.", "Open /tmp/Cloud Flare.pdf.",
+    ] {
+      XCTAssertEqual(rules(spoken, style: .natural), spoken)
+    }
+  }
+
   func testSplitMacBookFollowsStyleAndWordBoundaries() async {
     let input = "I use a Mac Book at work."
     XCTAssertEqual(rules(input, style: .veryCasual), "i use a macbook at work")
@@ -122,6 +193,48 @@ final class StutterTests: XCTestCase {
       XCTAssertEqual(result.text, expected)
       XCTAssertEqual(result.engine, OpenWhispr.name)
     }
+  }
+
+  func testMacBookAcrossRecognitionPauses() async {
+    for (spoken, expected) in [
+      ("My Mac, book is here.", "My MacBook is here."),
+      ("I use a Mac. Book at work.", "I use a MacBook at work."),
+      ("I bought a mac. Book Pro.", "I bought a MacBook Pro."),
+      ("We have two Mac, Books.", "We have two MacBooks."),
+      ("I left my Mac… Book Air.", "I left my MacBook Air."),
+      ("I need a new mac, book.", "I need a new MacBook."),
+    ] {
+      XCTAssertEqual(rules(spoken, style: .natural), expected)
+      XCTAssertEqual(rules(spoken, style: .verbatim), spoken)
+      let output = await OpenWhispr.edit(spoken, style: .veryCasual, library: Library()) { _ in
+        spoken
+      }
+      XCTAssertEqual(output.text, expected.dropLast().lowercased())
+    }
+    for spoken in [
+      "Mac, book the room.", "Use my Mac. Book it for Friday.", "I use a Mac. Book club is over.",
+      "The title is “Mac Book”.", "Open /tmp/Mac Book.pdf.", "The Mac booking is pending.",
+      "I use a Mac.\nBook the room.", "Run `echo Mac Book` now.",
+    ] {
+      XCTAssertEqual(rules(spoken, style: .natural), spoken)
+    }
+  }
+
+  func testMacBookFollowsDictionaryScopeAndBypasses() {
+    var library = Library()
+    library.terms = [
+      Term(
+        phrase: "mac book", replacement: "Work Laptop", enabled: true, inline: true, scope: .natural),
+      Term(phrase: "signature", replacement: "Mac, Book.", enabled: true),
+      Term(phrase: "computer", replacement: "Mac Book", enabled: true, inline: true, scope: .casual),
+    ]
+    XCTAssertEqual(
+      rules("My Mac. Book is here.", style: .natural, library: library), "My Work Laptop is here.")
+    XCTAssertEqual(
+      rules("My Mac. Book is here.", style: .veryCasual, library: library), "my macbook is here")
+    XCTAssertEqual(
+      rules("My computer is here.", style: .casual, library: library), "My Mac Book is here.")
+    XCTAssertEqual(rules("signature", style: .natural, library: library), "Mac, Book.")
   }
 
   func testVeryCasualAppliesToModelAndFallback() async {

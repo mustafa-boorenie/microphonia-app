@@ -1,8 +1,7 @@
 import AppIntents
 import UIKit
 
-// iOS only opens the mic for an app in front, so the starting actions launch microphonia first.
-// Running the same action again finishes the recording.
+// Clipboard, scratchpad and remote actions use the foreground recording screen.
 @MainActor private func dictate(_ mode: Studio.Mode) async -> IntentDialog {
   for _ in 0..<40 where UIApplication.shared.applicationState != .active {
     try? await Task.sleep(for: .milliseconds(50))
@@ -12,6 +11,19 @@ import UIKit
   s.section = .dictate
   await s.toggle(mode)
   return "\(s.status)"
+}
+
+struct ToggleKeyboardDictation: AudioRecordingIntent, LiveActivityIntent {
+  static var title: LocalizedStringResource = "keyboard dictation."
+  static var description = IntentDescription(
+    "start or stop dictation in the current text field without leaving it.")
+  static var supportedModes: IntentModes { .background }
+  static var authenticationPolicy: IntentAuthenticationPolicy { .requiresLocalDeviceAuthentication }
+
+  @MainActor func perform() async throws -> some IntentResult {
+    try await Studio.shared.toggleKeyboardShortcut()
+    return .result()
+  }
 }
 
 struct ToggleDictation: AppIntent {
@@ -46,12 +58,19 @@ struct CancelRemote: AppIntent {
   static var description = IntentDescription("discard the current recording.")
   static var openAppWhenRun: Bool = false
   @MainActor func perform() async throws -> some IntentResult {
-    if let active = Studio.shared.active, active != .comparison { Studio.shared.cancel() }
+    if Studio.shared.checkingMac
+      || (Studio.shared.active != nil && Studio.shared.active != .comparison)
+    {
+      Studio.shared.cancel()
+    }
     return .result()
   }
 }
 struct FlowShortcuts: AppShortcutsProvider {
   static var appShortcuts: [AppShortcut] {
+    AppShortcut(
+      intent: ToggleKeyboardDictation(), phrases: ["keyboard dictation with \(.applicationName)"],
+      shortTitle: "keyboard dictation.", systemImageName: "keyboard")
     AppShortcut(
       intent: ToggleDictation(), phrases: ["dictate with \(.applicationName)"],
       shortTitle: "dictate.", systemImageName: "mic")

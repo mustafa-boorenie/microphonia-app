@@ -147,7 +147,8 @@ struct Meter: View {
 
     var body: some View {
       VStack(spacing: 0) {
-        PhoneHeader(title: "dictation.", open: open) { keyboardButton }
+        PhoneHeader(
+          title: "dictation.", open: open, subtitle: { macStatus }, trailing: { keyboardButton })
         ScrollViewReader { scroll in
           ScrollView {
             VStack(spacing: 16) {
@@ -157,7 +158,11 @@ struct Meter: View {
                   KeyboardWindow().padding(.top, 10)
                 } label: {
                   Label {
-                    Text("keyboard mic closes in \(expiry, style: .timer).").monospacedDigit()
+                    if s.alwaysReady {
+                      Text("keyboard mic on until stopped.")
+                    } else {
+                      Text("keyboard mic closes in \(expiry, style: .timer).").monospacedDigit()
+                    }
                   } icon: {
                     Image(systemName: "keyboard")
                   }
@@ -165,6 +170,8 @@ struct Meter: View {
                 }
                 .padding(PhoneTheme.inset)
                 .background(PhoneTheme.card, in: RoundedRectangle(cornerRadius: PhoneTheme.radius))
+                Button("turn off keyboard mic.") { s.cancel() }
+                  .buttonStyle(.bordered)
               }
               recent
             }
@@ -182,6 +189,42 @@ struct Meter: View {
       .sheet(item: $editing) { entry in Correction(entry: entry) }
       .onChange(of: phase) { _, _ in permission = AVCaptureDevice.authorizationStatus(for: .audio) }
       .onChange(of: s.busy) { _, _ in permission = AVCaptureDevice.authorizationStatus(for: .audio) }
+      .task(id: "\(phase == .active)-\(s.db.host)") {
+        guard phase == .active else { return }
+        while !Task.isCancelled {
+          await s.refreshMacConnection()
+          do { try await Task.sleep(for: .seconds(15)) } catch { break }
+        }
+      }
+    }
+
+    private var macStatus: some View {
+      let (dot, label): (Color?, String) = switch s.macConnection {
+      case .connected: (.green, "mac connected.")
+      case .disconnected: (.orange, "mac not connected.")
+      case .checking: (.secondary, "checking mac…")
+      case .unpaired: (nil, "mac not paired.")
+      }
+      return Button {
+        if case .unpaired = s.macConnection {
+          open(.settings)
+        } else {
+          Task { await s.refreshMacConnection(reportError: true) }
+        }
+      } label: {
+        HStack(spacing: 5) {
+          if let dot {
+            Circle().fill(dot).frame(width: 6, height: 6)
+          }
+          Text(label)
+        }
+        .font(.caption)
+        .foregroundStyle(.secondary)
+      }
+      .buttonStyle(.plain)
+      .accessibilityLabel(label)
+      .accessibilityHint(
+        s.macConnection == .unpaired ? "open settings to pair your mac." : "check mac connection.")
     }
 
     private var keyboardButton: some View {
@@ -218,14 +261,14 @@ struct Meter: View {
           DictationStats(activity: s.activity)
         }
         recordAction
-        if s.active != nil {
+        if s.active != nil || s.checkingMac {
           Button("cancel.") { s.cancel() }.frame(minHeight: 44)
         } else {
           options.disabled(occupied)
           if s.language == .automatic, s.needsPreparation, !s.busy {
             VStack(spacing: 4) {
               Text(SpeechLanguagePicker.automaticInfo)
-              if let download = SpeechLanguagePicker.automaticDownload { Text(download) }
+              Text(SpeechLanguagePicker.automaticSetup)
             }.font(.footnote).foregroundStyle(.secondary)
           }
           if remote {

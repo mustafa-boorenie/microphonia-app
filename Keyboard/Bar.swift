@@ -56,6 +56,7 @@ struct Bar: View {
               Button("keep on for 5 min.") { setMicMinutes(5) }
               Button("keep on for 15 min.") { setMicMinutes(15) }
               Button("keep on for 1 hour.") { setMicMinutes(60) }
+              Button("always ready · mic stays on.") { setMicMinutes(-1) }
               Button { setMicMinutes(0) } label: {
                 Label("turn off mic.", systemImage: "mic.slash")
               }
@@ -105,7 +106,7 @@ struct Bar: View {
       case .secure: notice("no dictation in secure fields.")
       case .busy: notice("microphonia. is busy.")
       #if APP_STORE
-        case .asleep: notice("open microphonia. → dictation.\ntap the keyboard icon to enable the mic.")
+        case .asleep: notice("run the “keyboard dictation.” shortcut\nto start and stop.")
       #endif
       default: Color.clear
       }
@@ -122,7 +123,7 @@ struct Bar: View {
     case .asleep:
       #if APP_STORE
         Button(action: activate) { control("questionmark.circle") }
-          .accessibilityLabel("how to enable the keyboard mic.")
+          .accessibilityLabel("how to enable the mic without the shortcut.")
       #else
         Button {
           activate()

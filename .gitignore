@@ -2,6 +2,8 @@
 *.json
 !Shared/Assets.xcassets/**/Contents.json
 !Shared/Assets.xcassets/Contents.json
+!Shared/VoxLingua107.mlpackage/Manifest.json
+!Phone/CamPlusPlus.mlmodelc/metadata.json
 *.xcarchive/
 *.ipa
 *.p8

@@ -22,6 +22,14 @@ class Keyboard: UIInputViewController, KeysDelegate {
   private var capitalized: String??
 
   private var timer: Timer?
+  private var visible = false
+  // Only the random token, its timestamp and style cross the app-group boundary.
+  private struct Focus {
+    let packet: Packet
+    let document: UUID
+    let context: Typing.DictationContext
+  }
+  private var focus: Focus?
   private var request = ""
   private var document: UUID?
   private var context: Typing.DictationContext?
@@ -75,7 +83,10 @@ class Keyboard: UIInputViewController, KeysDelegate {
       rootView: Bar(
         model: model, activate: { [weak self] in self?.activate() },
         toggle: { [weak self] in self?.toggle() },
-        cancel: { [weak self] in self?.abort() },
+        cancel: { [weak self] in
+          self?.abort()
+          self?.refresh()
+        },
         choose: { [weak self] in self?.choose($0) },
         replace: { [weak self] in self?.replaceSwipe(with: $0) },
         setMicMinutes: { [weak self] minutes in
@@ -117,6 +128,12 @@ class Keyboard: UIInputViewController, KeysDelegate {
     super.viewWillAppear(animated)
     fieldID = nil
     adopt()
+    refresh()
+  }
+
+  override func viewDidAppear(_ animated: Bool) {
+    super.viewDidAppear(animated)
+    visible = true
     timer?.invalidate()
     refresh()
     timer = Timer.scheduledTimer(withTimeInterval: 0.2, repeats: true) { [weak self] _ in
@@ -125,7 +142,9 @@ class Keyboard: UIInputViewController, KeysDelegate {
   }
 
   override func viewWillDisappear(_ animated: Bool) {
+    visible = false
     timer?.invalidate()
+    withdrawFocus()
     #if !APP_STORE
       opening = nil
     #endif
@@ -138,11 +157,13 @@ class Keyboard: UIInputViewController, KeysDelegate {
 
   override func textDidChange(_ textInput: UITextInput?) {
     super.textDidChange(textInput)
+    fieldChanged()
     adopt()
   }
 
   override func selectionDidChange(_ textInput: UITextInput?) {
     super.selectionDidChange(textInput)
+    fieldChanged()
     if lastSwipe != nil && currentSwipe == nil { clearSwipe() }
   }
 
@@ -246,7 +267,9 @@ class Keyboard: UIInputViewController, KeysDelegate {
   private func clearSwipe() {
     guard lastSwipe != nil else { return }
     lastSwipe = nil
-    refresh()
+    var content = model.content
+    content.words = []
+    model.show(content)
   }
 
   func swipe(_ path: [CGPoint], holdingShift: Bool) -> Bool {
@@ -265,6 +288,7 @@ class Keyboard: UIInputViewController, KeysDelegate {
   }
 
   private func insertSwipe(_ text: String, choices: [String]) {
+    withdrawFocus()
     lastSwipe = nil
     showUntil = .distantPast
     #if !APP_STORE
@@ -290,16 +314,23 @@ class Keyboard: UIInputViewController, KeysDelegate {
     }
     keys.feedback()
     if word == swipe.words.first { return }
+    withdrawFocus()
     lastSwipe = nil
     let prefix = swipe.inserted.hasPrefix(" ") ? " " : ""
     for _ in swipe.inserted { textDocumentProxy.deleteBackward() }
     insertSwipe(prefix + word, choices: [word] + swipe.words.filter { $0 != word })
   }
 
+  // UIKit need not report edits made by this keyboard back to its delegate.
+  private func willEdit() {
+    clearSwipe()
+    withdrawFocus()
+  }
+
   func type(_ text: String, holdingShift: Bool) {
     let upper = plane == .letters && text.count == 1 && (shift.active || holdingShift)
     let prefix = text.first?.isLetter == true && currentSwipe != nil ? " " : ""
-    clearSwipe()
+    willEdit()
     textDocumentProxy.insertText(prefix + (upper ? text.uppercased() : text))
     spacing.other()
     if plane != .letters && text == "'" { plane = .letters }
@@ -312,7 +343,7 @@ class Keyboard: UIInputViewController, KeysDelegate {
   }
 
   func space() {
-    clearSwipe()
+    willEdit()
     let before = textDocumentProxy.documentContextBeforeInput
     let now = ProcessInfo.processInfo.systemUptime
     if spacing.space(at: now, before: before, field: fieldKind) {
@@ -327,7 +358,7 @@ class Keyboard: UIInputViewController, KeysDelegate {
 
   func enter() {
     guard returnEnabled else { return }
-    clearSwipe()
+    willEdit()
     textDocumentProxy.insertText("\n")
     spacing.other()
     if fieldKind != .number { plane = .letters }
@@ -337,13 +368,14 @@ class Keyboard: UIInputViewController, KeysDelegate {
   func deleteBackward() {
     // Keep the word boundary so a tapped correction won't join the preceding word.
     let count = currentSwipe?.words.first?.count ?? 1
-    clearSwipe()
+    willEdit()
     for _ in 0..<count { textDocumentProxy.deleteBackward() }
     spacing.other()
     textChanged()
   }
 
   func deleteWord() {
+    willEdit()
     for _ in 0..<Typing.wordLength(before: textDocumentProxy.documentContextBeforeInput) {
       textDocumentProxy.deleteBackward()
     }
@@ -352,7 +384,7 @@ class Keyboard: UIInputViewController, KeysDelegate {
   }
 
   func moveCursor(_ characters: Int) {
-    clearSwipe()
+    willEdit()
     textDocumentProxy.adjustTextPosition(byCharacterOffset: characters)
     spacing.other()
   }
@@ -376,14 +408,84 @@ class Keyboard: UIInputViewController, KeysDelegate {
 
   // MARK: Dictation
 
-  private var dictationContext: Typing.DictationContext {
+  private var dictationContext: Typing.DictationContext? {
     let proxy = textDocumentProxy
+    let before = proxy.documentContextBeforeInput
+    let after = proxy.documentContextAfterInput
+    let selection = proxy.selectedText
+    let hasText = proxy.hasText
+    // An empty field is valid. A nonempty field hiding all context cannot bind a cursor.
+    guard !hasText || before?.isEmpty == false || after?.isEmpty == false
+      || selection?.isEmpty == false
+    else { return nil }
     return Typing.DictationContext(
-      before: proxy.documentContextBeforeInput, after: proxy.documentContextAfterInput,
-      selection: proxy.selectedText, hasText: proxy.hasText)
+      before: before, after: after, selection: selection, hasText: hasText)
+  }
+
+  private var liveDocument: UUID? {
+    guard visible, viewIfLoaded?.window?.isHidden == false, hasFullAccess,
+      textDocumentProxy.isSecureTextEntry != true
+    else { return nil }
+    return documentID
+  }
+
+  private func withdrawFocus() {
+    guard let focus else { return }
+    self.focus = nil
+    if hasFullAccess { _ = Bridge.take("focus", matching: focus.packet.id) }
+  }
+
+  private func fieldChanged() {
+    withdrawFocus()
+    if !request.isEmpty, liveDocument != document || dictationContext != context {
+      abort("field changed. dictation cancelled.")
+      refresh()
+    }
+  }
+
+  // Called only when no request is in progress. A heartbeat alone never binds a recording.
+  private func updateFocus(state: String) {
+    guard insertion == nil, let id = liveDocument else {
+      withdrawFocus()
+      return
+    }
+    if let focus, focus.document != id || abs(focus.packet.date.timeIntervalSinceNow) > 3 {
+      withdrawFocus()
+    }
+    if state == "Recording" || state == "Busy" {
+      guard let focus, let offer = Bridge.peek("shortcut"), offer.value == focus.packet.id,
+        UUID(uuidString: offer.id) != nil, abs(offer.date.timeIntervalSinceNow) <= 3
+      else { return }
+      guard focus.context == dictationContext else {
+        withdrawFocus()
+        return
+      }
+      // Consuming the offer acknowledges this exact recording to the host.
+      guard Bridge.take("shortcut", matching: offer.id) != nil else { return }
+      withdrawFocus()
+      document = id
+      context = focus.context
+      request = offer.id
+      sent = offer.date
+      listening = offer.date
+      lastSwipe = nil
+      showUntil = .distantPast
+      return
+    }
+    if let focus, abs(focus.packet.date.timeIntervalSinceNow) < 1 { return }
+    guard let current = dictationContext else {
+      withdrawFocus()
+      return
+    }
+    if let focus, focus.context != current { withdrawFocus() }
+    let packet = Packet(
+      id: focus?.packet.id ?? UUID().uuidString, value: "visible", style: style.rawValue)
+    focus = Focus(packet: packet, document: id, context: current)
+    Bridge.send(packet, "focus")
   }
 
   private func choose(_ style: Style) {
+    withdrawFocus()
     self.style = style
     UserDefaults.standard.set(style.rawValue, forKey: "style")
     refresh()
@@ -403,11 +505,10 @@ class Keyboard: UIInputViewController, KeysDelegate {
     showUntil = Date().addingTimeInterval(4)
   }
 
-  private func abort() {
+  private func abort(_ feedback: String = "cancelled.") {
     guard !request.isEmpty else { return }
     if hasFullAccess { Bridge.send(Packet(id: request, value: "cancel"), "cmd") }
-    reset("cancelled.")
-    refresh()
+    reset(feedback)
   }
 
   private func activate() {
@@ -415,7 +516,7 @@ class Keyboard: UIInputViewController, KeysDelegate {
     lastSwipe = nil
     insertion = nil
     #if APP_STORE
-      notify("in microphonia. → dictation, tap the keyboard icon. switch back and tap the mic.")
+      notify("or open microphonia. → dictation.\ntap the keyboard icon, then return.")
     #else
       opening = Date()
       showUntil = .distantPast
@@ -425,19 +526,25 @@ class Keyboard: UIInputViewController, KeysDelegate {
 
   private func toggle() {
     guard hasFullAccess, !finishing, textDocumentProxy.isSecureTextEntry != true else { return }
+    if request.isEmpty {
+      // A shortcut may have started since the ready button was drawn.
+      refresh()
+      guard request.isEmpty, model.content.mode == .ready else { return }
+    }
     keys.feedback()
     lastSwipe = nil
     insertion = nil
     sent = Date()
     showUntil = .distantPast
     if request.isEmpty {
-      guard let id = documentID else {
+      guard let id = liveDocument, let current = dictationContext else {
         notify("tap the text field, then speak again.")
         refresh()
         return
       }
+      withdrawFocus()
       document = id
-      context = dictationContext
+      context = current
       request = UUID().uuidString
       keys.enabled = false
       Bridge.send(Packet(id: request, value: "start", style: style.rawValue), "cmd")
@@ -449,7 +556,7 @@ class Keyboard: UIInputViewController, KeysDelegate {
   }
 
   private func insert(_ result: Packet) {
-    guard let id = documentID, document == id, textDocumentProxy.isSecureTextEntry != true,
+    guard let id = liveDocument, document == id,
       abs(result.date.timeIntervalSinceNow) < 30, let context, context == dictationContext
     else {
       reset("field changed. copy from history in microphonia.")
@@ -473,7 +580,7 @@ class Keyboard: UIInputViewController, KeysDelegate {
       finishInsertion(confirmed: false)
       return
     }
-    if dictationContext.confirmsInsertion(insertion.text, from: insertion.original) {
+    if dictationContext?.confirmsInsertion(insertion.text, from: insertion.original) == true {
       finishInsertion(confirmed: true)
     } else if ProcessInfo.processInfo.systemUptime >= insertion.deadline {
       finishInsertion(confirmed: false)
@@ -495,16 +602,21 @@ class Keyboard: UIInputViewController, KeysDelegate {
       && abs(Date().timeIntervalSince1970 - Bridge.defaults.double(forKey: "beat")) < 2
     let state = awake ? (Bridge.defaults.string(forKey: "state") ?? "") : ""
     let elapsed = Date().timeIntervalSince(sent)
-    if hasFullAccess, !request.isEmpty, let result = Bridge.take("result"), result.id == request {
-      insert(result)
-    } else if !request.isEmpty {
-      if !awake || (state == "Ready" && elapsed > 3) {
-        abort()
-        notify("session ended. check history in microphonia.")
-      } else if finishing && state == "Recording" && elapsed > 2 {
-        finishing = false
-        notify("still recording. tap done again.")
+    if request.isEmpty {
+      updateFocus(state: state)
+    } else if liveDocument != document {
+      abort("field changed. dictation cancelled.")
+    } else if let result = Bridge.take("result", matching: request) {
+      if result.style == "error" {
+        reset("no dictation. please try again.")
+      } else {
+        insert(result)
       }
+    } else if !awake || (state == "Ready" && elapsed > 3) {
+      abort("session ended. check history in microphonia.")
+    } else if finishing && state == "Recording" && elapsed > 2 {
+      finishing = false
+      notify("still recording. tap done again.")
     }
     let pending = !request.isEmpty
     if pending && state == "Recording" && listening == nil { listening = Date() }

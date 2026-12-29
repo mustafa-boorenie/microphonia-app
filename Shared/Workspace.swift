@@ -235,26 +235,56 @@ struct Home: View {
   // What the app last did, shown when it is worth reading.
   struct StatusLine: View {
     @EnvironmentObject private var s: Studio
+    private static let tailscaleURL = URL(string: "tailscale://")!
     var body: some View {
       if s.status != "ready." && (!s.busy || s.section != .dictate) && s.active == nil {
-        Text(s.status).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
-          .multilineTextAlignment(.center).padding(.horizontal)
+        if TailnetFailure.suggestsTailscaleApp(for: s.status),
+          UIApplication.shared.canOpenURL(Self.tailscaleURL)
+        {
+          Button {
+            UIApplication.shared.open(Self.tailscaleURL)
+          } label: {
+            Text(s.status + " tap to open tailscale.")
+              .font(.caption).foregroundStyle(.secondary)
+              .multilineTextAlignment(.center).padding(.horizontal)
+          }
+          .buttonStyle(.plain)
+        } else {
+          Text(s.status).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+            .multilineTextAlignment(.center).padding(.horizontal)
+        }
       }
     }
   }
 
-  struct PhoneHeader<Trailing: View>: View {
+  struct PhoneHeader<Subtitle: View, Trailing: View>: View {
     @EnvironmentObject private var s: Studio
     let title: String
     let open: (SectionID) -> Void
     var oldestFirst: Binding<Bool>? = nil
+    @ViewBuilder var subtitle: Subtitle
     @ViewBuilder var trailing: Trailing
+
+    init(
+      title: String, open: @escaping (SectionID) -> Void, oldestFirst: Binding<Bool>? = nil,
+      @ViewBuilder subtitle: () -> Subtitle, @ViewBuilder trailing: () -> Trailing
+    ) {
+      self.title = title
+      self.open = open
+      self.oldestFirst = oldestFirst
+      self.subtitle = subtitle()
+      self.trailing = trailing()
+    }
 
     var body: some View {
       VStack(spacing: 6) {
         ZStack {
-          Text(title).font(.title3.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.65)
-            .padding(.horizontal, oldestFirst == nil ? 52 : 96).accessibilityAddTraits(.isHeader)
+          VStack(spacing: 2) {
+            Text(title).font(.title3.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.65)
+              .accessibilityAddTraits(.isHeader)
+            subtitle
+          }
+          .padding(.horizontal, oldestFirst == nil ? 52 : 96)
           HStack(spacing: 8) {
             Menu {
               if let oldestFirst {
@@ -286,6 +316,17 @@ struct Home: View {
       }
       .padding(.horizontal, PhoneTheme.inset).padding(.vertical, 8)
       .background(PhoneTheme.paper)
+    }
+  }
+
+  extension PhoneHeader where Subtitle == EmptyView {
+    init(
+      title: String, open: @escaping (SectionID) -> Void, oldestFirst: Binding<Bool>? = nil,
+      @ViewBuilder trailing: () -> Trailing
+    ) {
+      self.init(
+        title: title, open: open, oldestFirst: oldestFirst, subtitle: { EmptyView() },
+        trailing: trailing)
     }
   }
 #endif

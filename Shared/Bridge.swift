@@ -14,9 +14,14 @@ enum Bridge {
   static func send(_ p: Packet, _ name: String) {
     defaults.set(try? JSONEncoder().encode(p), forKey: name)
   }
-  static func take(_ name: String) -> Packet? {
+  static func peek(_ name: String) -> Packet? {
     guard let bytes = defaults.data(forKey: name) else { return nil }
-    defaults.removeObject(forKey: name)
     return try? JSONDecoder().decode(Packet.self, from: bytes)
+  }
+  @discardableResult
+  static func take(_ name: String, matching id: String? = nil) -> Packet? {
+    guard let packet = peek(name), id == nil || packet.id == id else { return nil }
+    defaults.removeObject(forKey: name)
+    return packet
   }
 }

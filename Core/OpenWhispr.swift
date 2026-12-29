@@ -136,17 +136,26 @@ enum OpenWhispr {
   }
 
   // Only format a complete dictation. A segment cut isn't a sentence boundary.
-  private static func finish(
+  // An accepted model edit can still echo a stutter. Rules-only output has
+  // already had that pass, including when all the model's edits were refused.
+  static func finish(
     _ text: String, for input: String, style: Style, library: Library, usedModel: Bool
   ) -> String {
-    guard conversational(style, library) else { return text }
-    let output = usedModel && !text.contains(where: \.isNewline) ? Clean.basic(text) : text
-    if !input.contains(where: \.isNewline),
-      input.split(maxSplits: 20, whereSeparator: \.isWhitespace).count > 20
-    {
-      return Clean.formatProse(output)
+    var output = text
+    if conversational(style, library) {
+      if usedModel && !text.contains(where: \.isNewline) {
+        output = fallback(text, style: style)
+      }
+      if !input.contains(where: \.isNewline),
+        input.split(maxSplits: 20, whereSeparator: \.isWhitespace).count > 20
+      {
+        output = Clean.formatProse(output)
+      } else {
+        if style == .veryCasual { output = SpeechRepairs.apply(output) }
+        output = Clean.paragraphs(output)
+      }
     }
-    return Clean.paragraphs(output)
+    return Clean.styled(output, style: style, terms: library.terms)
   }
 
   static func basicEdit(_ raw: String, style: Style, library: Library) -> (
@@ -158,7 +167,7 @@ enum OpenWhispr {
     }
     let output = finish(
       fallback(input, style: style), for: input, style: style, library: library, usedModel: false)
-    return (Clean.styled(output, style: style), "Rules")
+    return (output, "Rules")
   }
 
   // Preserve the exact prepared text only if Basic would leave it alone.
@@ -177,7 +186,7 @@ enum OpenWhispr {
       plainData(input),
       disfluency.firstMatch(in: input, range: NSRange(input.startIndex..., in: input)) == nil
     else { return false }
-    return Clean.basic(input) == input
+    return fallback(input, style: .natural) == input
   }
 
   static func edit(
@@ -190,7 +199,7 @@ enum OpenWhispr {
     if style == .natural, library.cleanup == .openWhispr, library.naturalCleanup == .automatic,
       library.instructions[style.rawValue] == nil, alreadyFinished(input)
     {
-      return (Clean.styled(input, style: style), "Rules")
+      return (Clean.styled(input, style: style, terms: library.terms), "Rules")
     }
     let remote = mac != nil && canUseMac(style: style, library: library) ? mac : nil
     var output = ""
@@ -255,12 +264,12 @@ enum OpenWhispr {
       }
       output += segment.reversed().prefix(while: \.isWhitespace).reversed()
     }
-    let literal = engines.contains("Literal")
-    if !literal {
+    if engines.contains("Literal") {
+      output = Clean.styled(output, style: style, preservePunctuation: true)
+    } else {
       output = finish(
         output, for: input, style: style, library: library, usedModel: acceptedSegment)
     }
-    output = Clean.styled(output, style: style, preservePunctuation: literal)
     return (output, engines.sorted().joined(separator: " + "))
   }
 }

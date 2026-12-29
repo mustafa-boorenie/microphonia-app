@@ -10,7 +10,6 @@ struct Notebook: View {
     @State private var search = ""
     @State private var searching = false
     private let deleteTitle = "delete this note?"
-    @AppStorage("barScratchpad") private var barScratchpad = true
     @ScaledMetric(relativeTo: .title) private var headlineSize: CGFloat = 32
     private let inset: CGFloat = 30
     private let controlSize: CGFloat = 32
@@ -58,8 +57,6 @@ struct Notebook: View {
     HStack(spacing: 14) {
       Text("scratchpad.").font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
       Spacer(minLength: 0)
-      Toggle("add to bar.", isOn: $barScratchpad)
-        .toggleStyle(.switch).controlSize(.small).foregroundStyle(.secondary)
       ScratchpadShortcutButton()
     }
   }
@@ -78,10 +75,8 @@ struct Notebook: View {
       .buttonStyle(.plain)
       .font(.callout.weight(.semibold))
       .padding(.top, 11)
-      if s.language == .automatic, s.needsPreparation,
-        let download = SpeechLanguagePicker.automaticDownload
-      {
-        Text(download).font(.caption)
+      if s.language == .automatic, s.needsPreparation {
+        Text(SpeechLanguagePicker.automaticSetup).font(.caption)
       }
     }
     .foregroundStyle(.white)
@@ -262,10 +257,16 @@ struct Notebook: View {
               NotePrompt(
                 symbol: "square.and.pencil", title: "a little room to think.",
                 detail: "write a note here or say it in notetaker. both land on this page.")
-              Button("write a note.", systemImage: "pencil") { selected = Note(body: "") }
-                .buttonStyle(.borderedProminent)
-              Button("open notetaker.", systemImage: "waveform") { s.section = .history }
-                .buttonStyle(.plain).font(.subheadline.weight(.medium))
+              Button { selected = Note(body: "") } label: {
+                Label("write a note.", systemImage: "pencil").font(.headline)
+                  .padding(.horizontal, 18).frame(minHeight: 44)
+                  .foregroundStyle(PhoneTheme.card).background(Color.primary, in: Capsule())
+              }
+              .buttonStyle(.plain)
+              Button { s.section = .history } label: {
+                Label("open notetaker.", systemImage: "waveform").foregroundStyle(Color.primary)
+              }
+              .buttonStyle(.plain).font(.subheadline.weight(.medium))
             }
             .padding(.vertical, 24).listRow()
           }
@@ -716,6 +717,9 @@ struct Editor: View {
           #endif
         Button(conflict ? "save a copy." : "save.") { save() }
           .buttonStyle(.borderedProminent).keyboardShortcut("s", modifiers: .command)
+          #if os(iOS)
+            .tint(Color.primary).foregroundStyle(PhoneTheme.card)
+          #endif
           .disabled(working || empty || (draft == note.body && !conflict))
       }
       if conflict {

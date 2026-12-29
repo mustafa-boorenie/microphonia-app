@@ -154,6 +154,39 @@ extension Library {
   }
 }
 
+enum DeveloperVocabulary {
+  // Keep ambiguous names like Railway, Cursor and Docker out of general prose.
+  static let common = [
+    "Microphonia", "SQL", "Cloudflare", "GitHub", "GitLab", "Tailscale", "ChatGPT", "OpenAI",
+  ]
+  private static let technical = [
+    "Railway", "Vercel", "Supabase", "Netlify", "Firebase", "Heroku", "DigitalOcean",
+    "AWS", "Azure", "GCP", "CloudFront", "Cloud Run", "R2", "S3", "Route 53",
+    "Docker", "Kubernetes", "Terraform", "Ansible", "nginx", "localhost", "webhook",
+    "PostgreSQL", "Postgres", "MySQL", "SQLite", "Redis", "MongoDB", "Prisma", "GraphQL",
+    "TypeScript", "JavaScript", "Node.js", "Next.js", "React", "Vue", "Svelte", "Tailwind CSS",
+    "SwiftUI", "Swift", "Python", "Rust", "Golang", "FastAPI", "Django", "Xcode", "VS Code",
+    "Cursor", "Codex", "Claude Code", "Anthropic", "Gemini", "Copilot", "Ollama",
+    "Git", "pull request", "merge conflict", "rebase", "commit", "repository", "branch",
+    "CI/CD", "GitHub Actions", "environment variables", "deployment", "rollback", "migration",
+    "API", "SDK", "CLI", "DNS", "HTTPS", "SSL", "TLS", "SSH", "OAuth", "JSON", "YAML",
+    "npm", "pnpm", "Homebrew", "zsh", "Bash", "curl", "kubectl", "Dockerfile", "Makefile",
+  ]
+
+  static func hints(_ personal: [String], style: Style, coding: Bool) -> [String] {
+    guard style != .verbatim, style != .medical else { return personal }
+    var seen = Set<String>()
+    var result: [String] = []
+    for group in [personal, common, coding || style == .developer ? technical : []] {
+      for term in group where seen.insert(term.lowercased()).inserted {
+        result.append(term)
+        if result.count == 100 { return result }
+      }
+    }
+    return result
+  }
+}
+
 // Stable codes for CLI reports. Never include raw framework errors or user text.
 enum CleanupReadiness: String, Codable, Sendable {
   case available, disabled, missingDownload, deviceNotEligible, appleIntelligenceNotEnabled,

@@ -3,6 +3,7 @@ import ApplicationServices
 import Carbon.HIToolbox
 import LocalLLM
 import Network
+import Security
 
 @MainActor struct Target {
   private enum Field {
@@ -18,11 +19,22 @@ import Network
     "com.apple.Terminal", "com.googlecode.iterm2", "com.mitchellh.ghostty", "dev.warp.Warp-Stable",
     "net.kovidgoyal.kitty", "com.github.wez.wezterm", "org.alacritty",
   ]
+  private static let editors: Set = [
+    "com.microsoft.VSCode", "com.microsoft.VSCodeInsiders", "com.vscodium",
+    "com.todesktop.230313mzl4w4u92", // Cursor
+    "com.exafunction.windsurf", "com.openai.codex", "com.apple.dt.Xcode",
+    "dev.zed.Zed", "com.sublimetext.4", "com.google.android.studio",
+  ]
+  var isCoding: Bool {
+    Self.terminals.contains(bundle) || Self.editors.contains(bundle)
+      || bundle.hasPrefix("com.jetbrains.")
+  }
   // Electron populates the editor's AX tree asynchronously. Ask before the
   // first hotkey, not after recording, when the original cursor is unknowable.
   static func prepareEditor(_ app: NSRunningApplication?) {
     guard let app, app.bundleIdentifier == "com.openai.codex", AXIsProcessTrusted() else { return }
     let owner = AXUIElementCreateApplication(app.processIdentifier)
+    AXUIElementSetMessagingTimeout(owner, 1.5)
     AXUIElementSetAttributeValue(owner, "AXManualAccessibility" as CFString, kCFBooleanTrue)
   }
 
@@ -50,6 +62,7 @@ import Network
       throw Problem("accessibility is off. open set up dictation in settings to turn it on.")
     }
     let owner = AXUIElementCreateApplication(app.processIdentifier)
+    AXUIElementSetMessagingTimeout(owner, 1.5)
     if terminals.contains(bundle) {
       guard !IsSecureEventInputEnabled() else {
         throw Problem("secure input is on, as at a password prompt. text stays in history.")
@@ -70,6 +83,7 @@ import Network
       throw Problem("no accessible target. text stays in history.")
     }
     let el = item as! AXUIElement
+    AXUIElementSetMessagingTimeout(el, 1.5)
     guard let role = value(el, kAXRoleAttribute) as? String,
       let route = EditorInput.route(
         bundle: bundle, role: role, subrole: value(el, kAXSubroleAttribute) as? String,
@@ -193,7 +207,12 @@ import Network
     server.start(queue: .main)
   }
   func rotate() throws {
-    try Key.save(UUID().uuidString + UUID().uuidString)
+    var bytes = [UInt8](repeating: 0, count: 32)
+    guard SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes) == errSecSuccess else {
+      throw Problem("could not generate pairing key.")
+    }
+    let token = bytes.map { String(format: "%02x", $0) }.joined()
+    try Key.save(token)
     pending = nil
     warmup?.cancel()
     cleanup?.task.cancel()
@@ -289,5 +308,63 @@ import Network
       try model.persist()
       return Reply(ok: true, message: "inserted.")
     }
+  }
+}
+
+// Reconnects Tailscale automatically on launch and wake when the user is already
+// signed in and Tailscale was simply stopped. Never prompts or alters Tailscale Serve.
+enum TailscaleHelper {
+  private static let candidates = [
+    "/Applications/Tailscale.app/Contents/MacOS/Tailscale",
+    "/usr/local/bin/tailscale",
+    "/opt/homebrew/bin/tailscale",
+  ]
+
+  private struct Status: Decodable {
+    let BackendState: String?
+    let HaveNodeKey: Bool?
+  }
+
+  static func reconnectIfNeeded() {
+    Task.detached(priority: .utility) {
+      guard let binary = candidates.first(where: { isTrustedBinary($0) }),
+        let data = run(binary, arguments: ["status", "--json"]),
+        let status = try? JSONDecoder().decode(Status.self, from: data),
+        status.BackendState == "Stopped", status.HaveNodeKey == true
+      else { return }
+      _ = run(binary, arguments: ["up"])
+    }
+  }
+
+  private static func isTrustedBinary(_ path: String) -> Bool {
+    var info = stat()
+    guard FileManager.default.isExecutableFile(atPath: path),
+      stat(path, &info) == 0,
+      (info.st_mode & S_IFMT) == S_IFREG,
+      (info.st_mode & (S_IWGRP | S_IWOTH)) == 0
+    else { return false }
+    return path.hasPrefix("/Applications/Tailscale.app/") || info.st_uid == 0
+  }
+
+  private static func run(_ path: String, arguments: [String], timeout: TimeInterval = 6) -> Data? {
+    let process = Process()
+    let out = Pipe()
+    process.executableURL = URL(fileURLWithPath: path)
+    process.arguments = arguments
+    process.standardOutput = out
+    process.standardError = FileHandle.nullDevice
+    do {
+      try process.run()
+    } catch {
+      return nil
+    }
+    let timer = DispatchSource.makeTimerSource(queue: .global(qos: .utility))
+    timer.schedule(deadline: .now() + timeout)
+    timer.setEventHandler { if process.isRunning { process.terminate() } }
+    timer.resume()
+    defer { timer.cancel() }
+    let data = out.fileHandleForReading.readDataToEndOfFile()
+    process.waitUntilExit()
+    return process.terminationStatus == 0 ? data : nil
   }
 }

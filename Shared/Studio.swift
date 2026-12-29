@@ -4,6 +4,8 @@ import Speech
 import SwiftUI
 
 #if os(iOS)
+  import ActivityKit
+  import Network
   import UIKit
 #else
   import AppKit
@@ -114,12 +116,17 @@ import SwiftUI
   }
   // Keep-alive is opt-in for this session only. One-shot gives the user
   // 30 seconds to return to the keyboard, not 30 seconds after speaking.
+  static let alwaysReadyMinutes = -1
+  var alwaysReady: Bool { armMinutes == Self.alwaysReadyMinutes }
   @Published var armMinutes = 0 {
     didSet {
-      if armedUntil != nil { armedUntil = Date().addingTimeInterval(armSeconds) }
+      if armedUntil != nil { armedUntil = armDeadline }
     }
   }
-  private var armSeconds: TimeInterval { armMinutes == 0 ? 30 : TimeInterval(armMinutes * 60) }
+  private var armDeadline: Date {
+    if alwaysReady { return .distantFuture }
+    return Date().addingTimeInterval(armMinutes == 0 ? 30 : TimeInterval(armMinutes * 60))
+  }
   private var idleSample: Task<Void, Never>?
   private var saveTask: Task<Void, Never>?
   private var loaded = false
@@ -131,32 +138,125 @@ import SwiftUI
   private var host = ""
   private let file = URL.applicationSupportDirectory.appending(path: "FlowLocal/library.json")
   #if os(macOS)
-    // Dictation that had nowhere to go, held in the bar until copied, dismissed or replaced.
-    // The clipboard is left alone until Copy.
-    @Published private(set) var missed: String?
-    func copyMissed() {
-      guard let missed else { return }
-      NSPasteboard.general.clearContents()
-      if NSPasteboard.general.setString(missed, forType: .string) {
-        self.missed = nil
-        status = "copied."
-      } else {
-        status = "copy failed. open history."
+    func resetMicAfterWake() {
+      if AVCaptureDevice.authorizationStatus(for: .audio) == .authorized {
+        mic.resetAfterWake()
       }
     }
-    func dismissMissed() { missed = nil }
+    private func copyToClipboard(_ text: String) {
+      NSPasteboard.general.clearContents()
+      if NSPasteboard.general.setString(text, forType: .string) {
+        status = "copied to clipboard."
+      } else {
+        status = "saved in history."
+      }
+    }
     let playback = Playback()
     var target: Target?
     let receiver = Receiver()
   #else
+    enum MacConnection: Equatable {
+      case unpaired, checking, connected, disconnected(String)
+    }
     @Published var keyboardRequested = false
+    @Published private(set) var checkingMac = false
+    @Published private(set) var macConnection: MacConnection = .unpaired
+    private var macCheck: Task<Reply, Error>?
+    private let pathMonitor = NWPathMonitor()
+    private let pathQueue = DispatchQueue(label: "microphonia.network", qos: .utility)
+    private var pathRefreshTask: Task<Void, Never>?
     private var keyboardID = ""
+    private var keyboardActivity: Activity<RecordingAttributes>?
     private var macCleanup: MacCleanup? {
       didSet { oldValue?.cancel() }
     }
     private var deliveringToKeyboard = false
     private var resultExpiry: Date?
     private var background = UIBackgroundTaskIdentifier.invalid
+    private var filterCurrentTake = false
+    @Published private(set) var enrolling = false
+    @Published private(set) var enrollmentRecording = false
+    @Published private(set) var enrollmentMessage = ""
+    private var enrollmentTask: Task<Void, Never>?
+
+    func startEnrollment() {
+      guard !busy, active == nil, armedUntil == nil, comparisonID == nil else { return }
+      busy = true
+      enrolling = true
+      enrollmentMessage = "checking microphone."
+      enrollmentTask = Task {
+        let granted = await AVCaptureDevice.requestAccess(for: .audio)
+        guard !Task.isCancelled else { return }
+        guard granted else {
+          cancelEnrollment()
+          enrollmentMessage = "enable microphone access in settings."
+          return
+        }
+        // The permission prompt may still be dismissing.
+        if UIApplication.shared.applicationState == .inactive {
+          let activations = NotificationCenter.default.notifications(
+            named: UIApplication.didBecomeActiveNotification)
+          for await _ in activations.map({ _ in () }) { break }
+        }
+        guard !Task.isCancelled else { return }
+        guard UIApplication.shared.applicationState == .active else {
+          cancelEnrollment()
+          return
+        }
+        do {
+          try mic.start(live: nil)
+        } catch {
+          cancelEnrollment()
+          enrollmentMessage = "microphone unavailable. try again."
+          return
+        }
+        started = Date()
+        enrollmentRecording = true
+        enrollmentMessage = "listening."
+        do { try await Task.sleep(for: .seconds(12)) } catch { return }
+        finishEnrollment()
+      }
+    }
+
+    func cancelEnrollment() {
+      guard enrolling else { return }
+      enrollmentTask?.cancel()
+      enrollmentTask = nil
+      mic.close()
+      enrollmentRecording = false
+      enrolling = false
+      busy = false
+      enrollmentMessage = "recording cancelled."
+    }
+
+    func finishEnrollment() {
+      guard enrollmentRecording else { return }
+      enrollmentTask?.cancel()
+      enrollmentTask = nil
+      let capture = mic.finish()
+      mic.close()
+      enrollmentRecording = false
+      enrolling = false
+      guard let capture else {
+        busy = false
+        enrollmentMessage = "recording unavailable. try again."
+        return
+      }
+      enrollmentMessage = "checking your voice."
+      Task {
+        defer {
+          capture.discard()
+          busy = false
+        }
+        do {
+          try await SpeakerFilter.shared.enroll(capture.url)
+          UserDefaults.standard.set(true, forKey: "speakerFilterEnabled")
+          enrollmentMessage = "voice saved."
+        } catch {
+          enrollmentMessage = error.localizedDescription
+        }
+      }
+    }
   #endif
 
   private init() {
@@ -168,7 +268,6 @@ import SwiftUI
         db = try JSONDecoder().decode(Library.self, from: Data(contentsOf: file))
       }
       loaded = true
-      if language == .automatic && !LanguageAssets.installed { needsPreparation = true }
       #if APP_STORE && os(iOS)
         // A local model was the default in personal builds, not consent to send text.
         if db.cleanupSelection == .openWhispr,
@@ -206,11 +305,34 @@ import SwiftUI
         forName: AVAudioSession.interruptionNotification, object: nil, queue: .main
       ) { [weak self] _ in
         Task { @MainActor in
+          self?.cancelEnrollment()
           if let mode = self?.active { self?.stats.fail(mode, .recording) }
+          // cancel() leaves ongoing transcription alone, but its warm mic must still stop.
+          if let self, self.busy, self.armedUntil != nil {
+            self.mic.close()
+            self.armedUntil = nil
+          }
           self?.cancel()
           self?.status = "audio interrupted."
         }
       }
+      NotificationCenter.default.addObserver(
+        forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main
+      ) { [weak self] _ in
+        MainActor.assumeIsolated { self?.cancelEnrollment() }
+      }
+      pathMonitor.pathUpdateHandler = { [weak self] _ in
+        Task { @MainActor [weak self] in
+          guard let self, UIApplication.shared.applicationState == .active else { return }
+          self.pathRefreshTask?.cancel()
+          self.pathRefreshTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(350))
+            guard !Task.isCancelled else { return }
+            await self?.refreshMacConnection()
+          }
+        }
+      }
+      pathMonitor.start(queue: pathQueue)
     #endif
     let meterTimer = Timer(timeInterval: 0.15, repeats: true) { [weak self] _ in
       Task { @MainActor in self?.tick() }
@@ -288,7 +410,8 @@ import SwiftUI
     guard let id = comparisonID else { return }
     let script = voiceScript
     let library = db
-    let vocabulary = library.vocabulary(for: script.style)
+    let vocabulary = DeveloperVocabulary.hints(
+      library.vocabulary(for: script.style), style: script.style, coding: false)
     var failures = [String]()
     var needsSetup = false
     let results = await VoiceCheck.measure(
@@ -338,12 +461,14 @@ import SwiftUI
         guard AssetInventory.maximumReservedLocales >= SpeechLanguage.spoken.count else {
           throw Problem("not enough offline language slots. choose one spoken language.")
         }
-        for spoken in SpeechLanguage.spoken {
-          status = "preparing offline speech: \(spoken.label)"
+        for (index, spoken) in SpeechLanguage.spoken.enumerated() {
+          try Task.checkCancellation()
+          status = "preparing offline speech (\(index + 1) of \(SpeechLanguage.spoken.count)): \(spoken.label)"
           try await SpeechEngine.install(dictation: useDictation, language: spoken)
         }
-        status = "preparing language detection…"
-        try await LanguageAssets.install()
+        try Task.checkCancellation()
+        status = "checking built-in language detection…"
+        try await LanguageDetector.shared.prepare()
       } else {
         status = "preparing offline speech: \(language.label)"
         try await SpeechEngine.install(dictation: useDictation, language: language)
@@ -368,11 +493,15 @@ import SwiftUI
         return
       }
       if Date().timeIntervalSince(started) >= (active == .comparison ? 30 : 540) {
-        Task { await finish() }
+        finishCurrentRecording()
         return
       }
     }
     #if os(iOS)
+      if enrollmentRecording && !mic.running {
+        cancelEnrollment()
+        enrollmentMessage = "microphone disconnected."
+      }
       if let expiry = resultExpiry, expiry < Date() {
         Bridge.defaults.removeObject(forKey: "result")
         resultExpiry = nil
@@ -383,11 +512,19 @@ import SwiftUI
         publishKeyboardState()
         return
       }
-      if let expiry = armedUntil {
+      if let activity = keyboardActivity {
+        // The original keyboard consumes its offer on attachment. A lost field
+        // must not leave an unattended microphone recording in the background.
+        if activity.activityState != .active ||
+          (Date().timeIntervalSince(started) > 4 && Bridge.peek("shortcut")?.id == keyboardID)
+        {
+          cancel()
+          status = "keyboard unavailable. tap the text field and try again."
+          return
+        }
+      } else if let expiry = armedUntil {
         guard mic.running else {
-          mic.close()
-          armedUntil = nil
-          Bridge.defaults.removeObject(forKey: "beat")
+          cancel()
           status = "microphone disconnected."
           return
         }
@@ -395,28 +532,32 @@ import SwiftUI
           cancel()
           return
         }
-        publishKeyboardState()
-        guard !busy, let packet = Bridge.take("cmd"), abs(packet.date.timeIntervalSinceNow) < 3
-        else { return }
-        if packet.value == "mic:0", active == nil {
+      } else {
+        return
+      }
+      publishKeyboardState()
+      guard !busy, let packet = Bridge.take("cmd"), abs(packet.date.timeIntervalSinceNow) < 3
+      else { return }
+      if active == .keyboard, packet.id == keyboardID {
+        if packet.value == "cancel" {
+          if armMinutes == 0 { cancel() } else { discardDictation() }
+        } else if packet.value == "stop" {
+          finishCurrentRecording()
+        }
+      } else if active == nil, armedUntil != nil {
+        if packet.value == "mic:0" {
           cancel()
-        } else if active == nil, packet.value.hasPrefix("mic:"),
-          let minutes = Int(packet.value.dropFirst(4)), [5, 15, 60].contains(minutes)
+        } else if packet.value.hasPrefix("mic:"),
+          let minutes = Int(packet.value.dropFirst(4)),
+          [Self.alwaysReadyMinutes, 5, 15, 60].contains(minutes)
         {
           armMinutes = minutes
-        } else if packet.value == "start", active == nil {
-          keyboardID = packet.id
-          if language.allowsEnglishStyle, let style = Style(rawValue: packet.style) { db.style = style }
-          Task { await toggle(.keyboard) }
-        } else if packet.id == keyboardID, active == .keyboard {
-          if packet.value == "cancel" {
-            if armMinutes == 0 {
-              cancel()
-            } else {
-              discardDictation()
-            }
-          } else if packet.value == "stop" {
-            Task { await finish() }
+        } else if packet.value == "start" {
+          Task {
+            guard !busy, active == nil, armedUntil != nil else { return }
+            keyboardID = packet.id
+            if language.allowsEnglishStyle, let style = Style(rawValue: packet.style) { db.style = style }
+            await toggle(.keyboard)
           }
         }
       }
@@ -428,11 +569,20 @@ import SwiftUI
       throw Problem("prepare offline speech in settings first.")
     }
     try mic.warm()
-    armedUntil = Date().addingTimeInterval(armSeconds)
+    armedUntil = armDeadline
     status = armMinutes == 0 ? "keyboard ready for one recording." : "keyboard ready."
   }
   // `quietly` discards an accidental tap without a message.
   func cancel(quietly: Bool = false) {
+    #if os(iOS)
+      if checkingMac {
+        macCheck?.cancel()
+        macCheck = nil
+        checkingMac = false
+        status = quietly ? "ready." : "stopped."
+        return
+      }
+    #endif
     guard !busy else { return }
     #if os(macOS)
       playback.end()
@@ -445,10 +595,22 @@ import SwiftUI
     armedUntil = nil
     status = quietly ? "ready." : "stopped."
     #if os(iOS)
+      endKeyboardActivity()
       macCleanup = nil
       Bridge.defaults.removeObject(forKey: "beat")
     #endif
   }
+
+  private func recognitionHints(for mode: Mode) -> [String] {
+    #if os(macOS)
+      let coding = mode == .cursor && target?.isCoding == true
+    #else
+      let coding = false
+    #endif
+    return DeveloperVocabulary.hints(
+      db.vocabulary(for: currentStyle), style: currentStyle, coding: coding)
+  }
+
   func toggle(_ mode: Mode) async {
     guard !busy, loaded else { return }
     if mode == .comparison {
@@ -478,11 +640,21 @@ import SwiftUI
       }
       // Comparison needs the saved file for both recognizers.
       func recognizer() -> LiveSpeech? {
-        mode == .comparison
-          ? nil
-          : LiveSpeech(
-            dictation: useDictation, vocabulary: db.vocabulary(for: currentStyle),
-            language: language, previous: previousLanguage)
+        guard mode != .comparison else { return nil }
+        var warm: (@Sendable () -> Void)?
+        #if !APP_STORE || !os(iOS)
+          if language == .automatic {
+            warm = { [weak self] in
+              Task { @MainActor in
+                guard let self, self.requestID == session, self.active != nil || self.busy else { return }
+                self.warmCleanup()
+              }
+            }
+          }
+        #endif
+        return LiveSpeech(
+          dictation: useDictation, vocabulary: recognitionHints(for: mode),
+          language: language, previous: previousLanguage, onEnglishDetected: warm)
       }
       #if os(macOS)
         if mode == .cursor {
@@ -501,7 +673,25 @@ import SwiftUI
       #else
         if mode == .remote {
           status = "checking mac cursor…"
-          let reply = try await Client.shared.send(Wire(action: .begin, id: requestID), host: host)
+          checkingMac = true
+          let check = Task {
+            try await Client.shared.send(Wire(action: .begin, id: requestID), host: host, timeout: 6)
+          }
+          macCheck = check
+          defer {
+            if macCheck == check { macCheck = nil }
+            checkingMac = false
+          }
+          let reply: Reply
+          do {
+            reply = try await check.value
+          } catch is CancellationError {
+            throw CancellationError()
+          } catch {
+            macConnection = .disconnected(error.localizedDescription)
+            throw error
+          }
+          macConnection = .connected
           guard reply.ok else { throw Problem(reply.message) }
         }
       #endif
@@ -515,7 +705,8 @@ import SwiftUI
         // Cancelled while opening. cancel() already queued the close behind this start.
         guard session == requestID, active == mode else { return }
       #else
-        try mic.start(live: recognizer())
+        filterCurrentTake = UserDefaults.standard.bool(forKey: "speakerFilterEnabled")
+        try mic.start(live: filterCurrentTake ? nil : recognizer())
         active = mode
         started = Date()
         busy = false
@@ -537,6 +728,13 @@ import SwiftUI
         UINotificationFeedbackGenerator().notificationOccurred(.success)
       #endif
       if stopRequested { await finish() }
+    } catch is CancellationError {
+      guard session == requestID else { return }
+      active = nil
+      busy = false
+      mic.close()
+      armedUntil = nil
+      status = "stopped."
     } catch {
       // A recording cancelled while the mic was opening has nothing left to report.
       guard session == requestID, busy || active == mode else { return }
@@ -572,15 +770,20 @@ import SwiftUI
       Task { await LocalDecoder.shared.warm(model: ModelStore.file) }
     }
   #endif
+  private func finishCurrentRecording() {
+    let id = requestID
+    Task {
+      guard requestID == id else { return }
+      await finish()
+    }
+  }
+
   private func finish() async {
     guard !busy, let mode = active else { return }
     active = nil
     capturing = false
     busy = true
     status = "transcribing…"
-    #if os(macOS)
-      if mode != .comparison { missed = nil }
-    #endif
     #if os(iOS)
       deliveringToKeyboard = mode == .keyboard
       if deliveringToKeyboard { publishKeyboardState() }
@@ -608,8 +811,8 @@ import SwiftUI
       playback.end()
       Shortcuts.shared.resetPress()
     #endif
-    if armedUntil != nil && armMinutes > 0 {
-      armedUntil = Date().addingTimeInterval(armSeconds)
+    if armedUntil != nil && armMinutes != 0 {
+      if !alwaysReady { armedUntil = armDeadline }
     } else {
       mic.close()
       #if os(iOS)
@@ -619,14 +822,52 @@ import SwiftUI
         }
       #endif
     }
+    #if os(iOS)
+      endKeyboardActivity()
+    #endif
     guard let capture else {
       stats.fail(mode, .recording)
       status = "recording unavailable."
+      #if os(iOS)
+        reportKeyboardFailure()
+      #endif
       return
     }
-    let recording = capture.url
     let duration = capture.seconds
-    defer { capture.discard() }
+    #if os(iOS)
+      let recording: URL
+      if filterCurrentTake {
+        let comparison = comparisonID
+        status = "checking your voice."
+        do {
+          defer { capture.discard() }
+          recording = try await SpeakerFilter.shared.filter(capture.url)
+        } catch {
+          guard mode != .comparison || comparisonID == comparison else { return }
+          stats.fail(mode, .recognition)
+          status = error.localizedDescription
+          reportKeyboardFailure()
+          return
+        }
+        guard mode != .comparison || comparisonID == comparison else {
+          try? FileManager.default.removeItem(at: recording)
+          return
+        }
+        status = "transcribing…"
+      } else {
+        recording = capture.url
+      }
+      defer {
+        if filterCurrentTake {
+          try? FileManager.default.removeItem(at: recording)
+        } else {
+          capture.discard()
+        }
+      }
+    #else
+      let recording = capture.url
+      defer { capture.discard() }
+    #endif
     if mode == .comparison {
       await compare(recording)
       return
@@ -636,15 +877,26 @@ import SwiftUI
     #endif
     var stage = SessionMetrics.Failure.recognition
     do {
-      guard let live = capture.live else { throw Problem("speech recognizer unavailable.") }
-      let (spoken, heard) = try await live.result()
+      let spoken: SpeechLanguage
+      let heard: String?
+      if let live = capture.live {
+        (spoken, heard) = try await live.result()
+      } else {
+        #if os(iOS)
+          guard filterCurrentTake else { throw Problem("speech recognizer unavailable.") }
+          spoken = try await filteredLanguage(recording)
+          heard = nil
+        #else
+          throw Problem("speech recognizer unavailable.")
+        #endif
+      }
       if spoken != .english { currentStyle = .verbatim }
       let raw: String
       if let heard {
         raw = heard
       } else {
         raw = try await SpeechEngine.recognize(
-          recording, dictation: useDictation, vocabulary: db.vocabulary(for: currentStyle),
+          recording, dictation: useDictation, vocabulary: recognitionHints(for: mode),
           language: spoken)
       }
       previousLanguage = spoken
@@ -700,12 +952,11 @@ import SwiftUI
             } catch {
               stats.fail(mode, .delivery)
               save()
-              missed = text
-              status = error.localizedDescription
+              copyToClipboard(text)
               return
             }
           } else {
-            missed = text
+            copyToClipboard(text)
           }
         }
       #else
@@ -739,9 +990,76 @@ import SwiftUI
     } catch {
       stats.fail(mode, stage)
       status = error.localizedDescription
+      #if os(iOS)
+        reportKeyboardFailure()
+      #endif
     }
   }
   #if os(iOS)
+    private func reportKeyboardFailure() {
+      guard deliveringToKeyboard else { return }
+      Bridge.send(Packet(id: keyboardID, value: "", style: "error"), "result")
+      resultExpiry = Date().addingTimeInterval(30)
+    }
+
+    private func filteredLanguage(_ recording: URL) async throws -> SpeechLanguage {
+      guard language == .automatic else { return language }
+      // SpeakerFilter writes mono 16 kHz PCM. Only read the detector's first four seconds.
+      let file = try AVAudioFile(forReading: recording)
+      guard let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: 64_000)
+      else { throw SpeechEngine.EmptyInput.audio }
+      try file.read(into: buffer)
+      guard let data = buffer.floatChannelData?[0], buffer.frameLength > 0 else {
+        throw SpeechEngine.EmptyInput.audio
+      }
+      let samples = Array(UnsafeBufferPointer(start: data, count: Int(buffer.frameLength)))
+      let code = try await LanguageDetector.shared.identify(samples)
+      return SpeechLanguage.automatic.resolved(code: code, previous: previousLanguage)
+    }
+
+    // Called only by the system's recording intent. A keyboard extension cannot
+    // grant itself microphone access or launch a background recording.
+    func toggleKeyboardShortcut() async throws {
+      if keyboardActivity != nil, active == .keyboard {
+        await finish()
+        return
+      }
+      guard loaded, !busy, active == nil, comparisonID == nil else {
+        throw Problem("finish the current task first.")
+      }
+      guard !needsPreparation, AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else {
+        throw Problem("prepare offline speech in microphonia first.")
+      }
+      guard let focus = Bridge.peek("focus"), focus.value == "visible",
+        abs(focus.date.timeIntervalSinceNow) < 3
+      else { throw Problem("select the microphonia keyboard with full access in a text field.") }
+      guard ActivityAuthorizationInfo().areActivitiesEnabled else {
+        throw Problem("allow live activities for microphonia in settings.")
+      }
+      let activity = try Activity.request(
+        attributes: RecordingAttributes(started: Date()),
+        content: ActivityContent(state: RecordingAttributes.ContentState(), staleDate: nil))
+      // A shortcut always records a single take, even if a timed session was open.
+      armedUntil = nil
+      keyboardActivity = activity
+      keyboardID = UUID().uuidString
+      if language.allowsEnglishStyle, let style = Style(rawValue: focus.style) { db.style = style }
+      await toggle(.keyboard)
+      guard active == .keyboard, capturing else {
+        endKeyboardActivity()
+        throw Problem(status)
+      }
+      publishKeyboardState()
+      Bridge.send(Packet(id: keyboardID, value: focus.id), "shortcut")
+    }
+
+    private func endKeyboardActivity() {
+      guard let activity = keyboardActivity else { return }
+      keyboardActivity = nil
+      Bridge.take("shortcut", matching: keyboardID)
+      Task { await activity.end(nil, dismissalPolicy: .immediate) }
+    }
+
     private func publishKeyboardState() {
       Bridge.defaults.set(
         active == .keyboard ? "Recording" : (busy || active != nil ? "Busy" : "Ready"),
@@ -754,7 +1072,7 @@ import SwiftUI
       guard loaded else { return "library unavailable. check device storage." }
       let occupied = "finish the current recording, speech test or other task, then try again."
       guard !busy, active == nil, comparisonID == nil else { return occupied }
-      if armedUntil == nil || needsPreparation {
+      if needsPreparation || AVCaptureDevice.authorizationStatus(for: .audio) != .authorized {
         status = "checking microphone…"
         await prepare()
       }
@@ -793,7 +1111,7 @@ import SwiftUI
       active = nil
       capturing = false
       level = 0
-      armedUntil = Date().addingTimeInterval(armSeconds)
+      if !alwaysReady { armedUntil = armDeadline }
       status = "cancelled."
     }
     private func endBackground() {
@@ -802,22 +1120,72 @@ import SwiftUI
         background = .invalid
       }
     }
+    func noteMacReachable(_ reachable: Bool, reason: String? = nil) {
+      guard TailnetEndpoint.url(db.host) != nil, Key.read() != nil else {
+        macConnection = .unpaired
+        return
+      }
+      macConnection = reachable ? .connected : .disconnected(reason ?? "mac not connected.")
+    }
+
+    func refreshMacConnection(reportError: Bool = false) async {
+      let host = db.host
+      guard TailnetEndpoint.url(host) != nil, Key.read() != nil else {
+        macConnection = .unpaired
+        return
+      }
+      guard active == nil, !busy, comparisonID == nil else { return }
+      if reportError || macConnection == .unpaired {
+        macConnection = .checking
+      }
+      do {
+        let reply = try await Client.shared.send(Wire(action: .ping), host: host, timeout: 3)
+        guard host == db.host else { return }
+        if reply.ok {
+          macConnection = .connected
+          if reportError { status = "mac connected." }
+        } else {
+          macConnection = .disconnected(reply.message)
+          if reportError { status = reply.message }
+        }
+      } catch is CancellationError {
+        if macConnection == .checking { macConnection = .disconnected("cancelled.") }
+      } catch {
+        guard host == db.host else { return }
+        let message = error.localizedDescription
+        macConnection = .disconnected(message)
+        if reportError { status = message }
+      }
+    }
+
     @discardableResult
     func deliver(_ entry: Entry, to destination: String, retry: Bool) async throws -> TimeInterval {
-      if retry {
-        let r = try await Client.shared.send(Wire(action: .begin, id: entry.id), host: destination)
-        guard r.ok else { throw Problem(r.message) }
+      do {
+        if retry {
+          let r = try await Client.shared.send(Wire(action: .begin, id: entry.id), host: destination)
+          macConnection = .connected
+          guard r.ok else { throw Problem(r.message) }
+        }
+        let reply = try await Client.shared.send(
+          Wire(action: .insert, id: entry.id, text: entry.text), host: destination)
+        macConnection = .connected
+        guard reply.ok else { throw Problem(reply.message) }
+        let acknowledged = ProcessInfo.processInfo.systemUptime
+        if let i = db.history.firstIndex(where: { $0.id == entry.id }) {
+          db.history[i].pending = false
+        }
+        status = reply.message
+        save()
+        return acknowledged
+      } catch {
+        if !(error is CancellationError) {
+          // Keep .connected if the Mac itself answered with a cursor/target error.
+          if macConnection != .connected || !error.localizedDescription.contains("target") {
+            noteMacReachable(false, reason: error.localizedDescription)
+          }
+        }
+        throw error
       }
-      let reply = try await Client.shared.send(
-        Wire(action: .insert, id: entry.id, text: entry.text), host: destination)
-      guard reply.ok else { throw Problem(reply.message) }
-      let acknowledged = ProcessInfo.processInfo.systemUptime
-      if let i = db.history.firstIndex(where: { $0.id == entry.id }) {
-        db.history[i].pending = false
-      }
-      status = reply.message
-      save()
-      return acknowledged
     }
     private var syncing = false
     func sync() async throws {
@@ -830,8 +1198,17 @@ import SwiftUI
         UserDefaults.standard.data(forKey: key).flatMap {
           try? JSONDecoder().decode([UUID: UUID].self, from: $0)
         } ?? [:]
-      let reply = try await Client.shared.send(
-        Wire(action: .sync, notes: db.notes, baseline: base), host: db.host)
+      let reply: Reply
+      do {
+        reply = try await Client.shared.send(
+          Wire(action: .sync, notes: db.notes, baseline: base), host: db.host, timeout: 15)
+        macConnection = .connected
+      } catch {
+        if !(error is CancellationError) {
+          noteMacReachable(false, reason: error.localizedDescription)
+        }
+        throw error
+      }
       guard reply.ok, let notes = reply.notes else { throw Problem(reply.message) }
       // Keep phone changes made during the round trip, including edits to new notes.
       let changed = Set(db.notes.filter { sent[$0.id] != $0.revision }.map(\.id))
