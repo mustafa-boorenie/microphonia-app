@@ -92,6 +92,46 @@ final class RoutingTests: XCTestCase {
       "I liked the sequel to that movie.")
   }
 
+  func testDroppedTContractionsRepairOnlyInUnambiguousNegativeContexts() {
+    XCTAssertEqual(
+      SpeechRepairs.apply(
+        "The solution for the iOS keyboard microphone can be to keep the microphone on because that's just awkward and weird."
+      ),
+      "The solution for the iOS keyboard microphone can't be to keep the microphone on because that's just awkward and weird."
+    )
+    XCTAssertEqual(
+      SpeechRepairs.apply("I can do this anymore."),
+      "I can't do this anymore.")
+    XCTAssertEqual(
+      SpeechRepairs.apply("It can work at all."),
+      "It can't work at all.")
+    XCTAssertEqual(
+      SpeechRepairs.apply("It can work either."),
+      "It can't work either.")
+    XCTAssertEqual(
+      SpeechRepairs.apply("I can seem to find it."),
+      "I can't seem to find it.")
+    XCTAssertEqual(
+      SpeechRepairs.apply("It want work and it want let me post."),
+      "It won't work and it won't let me post.")
+    XCTAssertEqual(
+      SpeechRepairs.apply("I want be able to join."),
+      "I won't be able to join.")
+    // Affirmative sentences must never be falsely negated.
+    XCTAssertEqual(
+      SpeechRepairs.apply("You can pick either one."),
+      "You can pick either one.")
+    XCTAssertEqual(
+      SpeechRepairs.apply("I want to go home and I want work."),
+      "I want to go home and I want work.")
+    XCTAssertEqual(
+      SpeechRepairs.apply("The solution can be simple and fast."),
+      "The solution can be simple and fast.")
+    let natural = DeveloperVocabulary.hints([], style: .natural, coding: false)
+    XCTAssertTrue(natural.contains("can't"))
+    XCTAssertTrue(natural.contains("won't"))
+  }
+
   func testVerbatimAndMedicalKeepOnlyPersonalHintsEvenWhenCoding() {
     let personal = ["MyProject", "Cloudflare"]
     for style in [Style.verbatim, .medical] {

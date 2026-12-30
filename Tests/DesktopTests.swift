@@ -25,6 +25,25 @@ final class DesktopTests: XCTestCase {
     }
     XCTAssertEqual(route("com.apple.TextEdit", "AXTextArea"), .selectedText)
     XCTAssertNil(route("example.editor", "AXGroup", editable: true))
+
+    // Outlook (native + web), Mail, browsers, Office, and Electron rich editors route to .paste
+    // while still rejecting non-editable pages, protected fields, and secure input.
+    for app in [
+      "com.microsoft.Outlook", "com.google.Chrome", "com.apple.Safari", "com.apple.mail",
+      "com.microsoft.teams2", "com.microsoft.Word", "com.google.Chrome.app.outlook",
+    ] {
+      XCTAssertEqual(route(app, "AXTextArea"), .paste, app)
+      XCTAssertEqual(route(app, "AXTextField"), .paste, app)
+      XCTAssertEqual(route(app, "AXGroup", "AXContentEditable"), .paste, app)
+      XCTAssertEqual(route(app, "AXGroup", editable: true), .paste, app)
+      XCTAssertEqual(route(app, "AXWebArea", editable: true), .paste, app)
+      XCTAssertNil(route(app, "AXWebArea"), app)
+      XCTAssertNil(route(app, "AXWebArea", editable: false), app)
+      XCTAssertNil(route(app, "AXGroup"), app)
+      XCTAssertNil(route(app, "AXTextField", "AXSecureTextField"), app)
+      XCTAssertNil(route(app, "AXTextArea", protected: true), app)
+      XCTAssertNil(route(app, "AXTextArea", secure: true), app)
+    }
   }
 
   func testChatReadbackRequiresTheWholeEditAtTheOriginalCursor() {

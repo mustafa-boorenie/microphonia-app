@@ -7,13 +7,13 @@ import Security
 
 @MainActor struct Target {
   private enum Field {
-    case other(AXUIElement, EditorInput)
+    case other(AXUIElement, EditorInput, window: AXUIElement?)
     case own(NSTextView)
     case terminal(window: AXUIElement)
   }
   private let field: Field
   let pid: pid_t
-  let selection: CFRange
+  let selection: CFRange?
   let bundle: String
   private static let terminals: Set = [
     "com.apple.Terminal", "com.googlecode.iterm2", "com.mitchellh.ghostty", "dev.warp.Warp-Stable",
@@ -25,17 +25,38 @@ import Security
     "com.exafunction.windsurf", "com.openai.codex", "com.apple.dt.Xcode",
     "dev.zed.Zed", "com.sublimetext.4", "com.google.android.studio",
   ]
+  private static let chromiumBrowsers: Set = [
+    "com.google.Chrome", "com.microsoft.edgemac", "com.brave.Browser",
+    "company.thebrowser.Browser", "org.chromium.Chromium", "com.vivaldi.Vivaldi",
+    "com.operasoftware.Opera",
+  ]
+  private static let manualAXApps: Set = [
+    "com.openai.codex", "com.microsoft.teams2", "com.microsoft.VSCode",
+    "com.microsoft.VSCodeInsiders", "com.vscodium", "com.todesktop.230313mzl4w4u92",
+    "com.exafunction.windsurf", "com.tinyspeck.slackmacgap", "com.hnc.Discord",
+    "notion.id", "md.obsidian", "com.anthropic.claudefordesktop", "com.microsoft.Outlook",
+  ]
   var isCoding: Bool {
     Self.terminals.contains(bundle) || Self.editors.contains(bundle)
       || bundle.hasPrefix("com.jetbrains.")
   }
-  // Electron populates the editor's AX tree asynchronously. Ask before the
-  // first hotkey, not after recording, when the original cursor is unknowable.
+  // Chromium and Electron populate web/editor AX trees asynchronously. Ask before
+  // the first hotkey, not after recording, when the original cursor is unknowable.
   static func prepareEditor(_ app: NSRunningApplication?) {
-    guard let app, app.bundleIdentifier == "com.openai.codex", AXIsProcessTrusted() else { return }
+    guard let app, let bundle = app.bundleIdentifier, AXIsProcessTrusted() else { return }
+    let needsEnhanced =
+      chromiumBrowsers.contains(bundle) || bundle.hasPrefix("com.google.Chrome.app.")
+      || bundle.hasPrefix("com.microsoft.edgemac.app.") || bundle == "com.microsoft.Outlook"
+    let needsManual = manualAXApps.contains(bundle) || needsEnhanced
+    guard needsEnhanced || needsManual else { return }
     let owner = AXUIElementCreateApplication(app.processIdentifier)
-    AXUIElementSetMessagingTimeout(owner, 1.5)
-    AXUIElementSetAttributeValue(owner, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+    AXUIElementSetMessagingTimeout(owner, 1.0)
+    if needsManual {
+      AXUIElementSetAttributeValue(owner, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+    }
+    if needsEnhanced {
+      AXUIElementSetAttributeValue(owner, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue)
+    }
   }
 
   // `local` is dictation started on this Mac, never the phone. Only it may type into
@@ -77,49 +98,103 @@ import Security
         field: .terminal(window: window as! AXUIElement), pid: app.processIdentifier,
         selection: CFRange(location: 0, length: 0), bundle: bundle)
     }
-    guard let item = value(owner, kAXFocusedUIElementAttribute),
+    var focused = value(owner, kAXFocusedUIElementAttribute)
+    if focused == nil {
+      prepareEditor(app)
+      focused = value(owner, kAXFocusedUIElementAttribute)
+    }
+    guard let item = focused,
       CFGetTypeID(item) == AXUIElementGetTypeID()
     else {
       throw Problem("no accessible target. text stays in history.")
     }
-    let el = item as! AXUIElement
+    var el = item as! AXUIElement
     AXUIElementSetMessagingTimeout(el, 1.5)
+    // Rich web editors (e.g. Outlook, Gmail, Mail) sometimes report the caret on a child
+    // AXStaticText node inside an editable AXTextArea / AXGroup / AXWebArea.
+    if (value(el, kAXRoleAttribute) as? String) == "AXStaticText" {
+      var ancestor = el
+      for _ in 0..<3 {
+        guard let parent = value(ancestor, kAXParentAttribute),
+          CFGetTypeID(parent) == AXUIElementGetTypeID()
+        else { break }
+        ancestor = parent as! AXUIElement
+        AXUIElementSetMessagingTimeout(ancestor, 1.5)
+        let parentRole = value(ancestor, kAXRoleAttribute) as? String
+        if parentRole == "AXTextArea" || parentRole == "AXTextField"
+          || parentRole == "AXComboBox" || parentRole == "AXGroup"
+          || parentRole == "AXWebArea"
+        {
+          el = ancestor
+          break
+        }
+      }
+    }
+    let explicitEditable = value(el, "AXEditable") as? Bool
+    let inferredEditable: Bool? =
+      explicitEditable
+      ?? (isSettable(el, kAXSelectedTextAttribute) || isSettable(el, kAXValueAttribute)
+        || value(el, kAXInsertionPointLineNumberAttribute) != nil
+        ? true : nil)
     guard let role = value(el, kAXRoleAttribute) as? String,
       let route = EditorInput.route(
         bundle: bundle, role: role, subrole: value(el, kAXSubroleAttribute) as? String,
         protected: value(el, "AXProtectedContent") as? Bool == true,
-        editable: value(el, "AXEditable") as? Bool, secureInput: IsSecureEventInputEnabled()),
-      let selected = value(el, kAXSelectedTextRangeAttribute),
-      CFGetTypeID(selected) == AXValueGetTypeID()
+        editable: inferredEditable, secureInput: IsSecureEventInputEnabled())
     else {
       throw Problem("secure or unsupported field. choose a standard text editor.")
     }
-    var range = CFRange(location: 0, length: 0)
-    guard AXValueGetValue(selected as! AXValue, .cfRange, &range),
-      range.location >= 0, range.location != NSNotFound, range.length >= 0
-    else {
+    let window: AXUIElement? = {
+      guard let w = value(owner, kAXFocusedWindowAttribute),
+        CFGetTypeID(w) == AXUIElementGetTypeID()
+      else { return nil }
+      return (w as! AXUIElement)
+    }()
+    var range: CFRange?
+    if let selected = value(el, kAXSelectedTextRangeAttribute),
+      CFGetTypeID(selected) == AXValueGetTypeID()
+    {
+      var r = CFRange(location: 0, length: 0)
+      if AXValueGetValue(selected as! AXValue, .cfRange, &r),
+        r.location >= 0, r.location != NSNotFound, r.length >= 0
+      {
+        range = r
+      }
+    }
+    if route != .paste, range == nil {
       throw Problem("cannot verify insertion point.")
     }
-    return Target(field: .other(el, route), pid: app.processIdentifier, selection: range, bundle: bundle)
+    return Target(
+      field: .other(el, route, window: window), pid: app.processIdentifier, selection: range,
+      bundle: bundle)
   }
   private static func value(_ obj: AXUIElement, _ key: String) -> CFTypeRef? {
     var v: CFTypeRef?
     guard AXUIElementCopyAttributeValue(obj, key as CFString, &v) == .success else { return nil }
     return v
   }
+  private static func isSettable(_ obj: AXUIElement, _ key: String) -> Bool {
+    var settable = DarwinBoolean(false)
+    return AXUIElementIsAttributeSettable(obj, key as CFString, &settable) == .success
+      && settable.boolValue
+  }
 
   func insert(_ text: String) async throws {
     let changed = Problem("focus or selection changed. text retained.")
     let own = if case .own = field { true } else { false }
     let now = try Target.get(local: own)
-    guard now.pid == pid, selection.location == now.selection.location,
-      selection.length == now.selection.length
-    else { throw changed }
+    guard now.pid == pid else { throw changed }
     switch (field, now.field) {
     case (.own(let view), .own(let current)) where view === current:
+      guard let s1 = selection, let s2 = now.selection,
+        s1.location == s2.location, s1.length == s2.length
+      else { throw changed }
       view.insertText(text, replacementRange: view.selectedRange())
-    case (.other(let element, .keyboard), .other(let current, .keyboard))
+    case (.other(let element, .keyboard, _), .other(let current, .keyboard, _))
       where CFEqual(element, current):
+      guard let s1 = selection, let s2 = now.selection,
+        s1.location == s2.location, s1.length == s2.length
+      else { throw changed }
       let chunks = terminalChunks(text, limit: 1)
       try type(chunks)
       let sent = String(decoding: chunks.joined(), as: UTF16.self)
@@ -128,25 +203,93 @@ import Security
       for delay in [80, 150, 300] {
         try await Task.sleep(for: .milliseconds(delay))
         guard let latest = try? Target.get(), latest.pid == pid,
-          case .other(let focused, .keyboard) = latest.field,
+          case .other(let focused, .keyboard, _) = latest.field,
+          let caret = latest.selection,
           CFEqual(element, focused) else { break }
-        if latest.selection.length == 0,
+        if caret.length == 0,
           let value = Self.value(focused, kAXValueAttribute) as? String,
-          EditorInput.confirmed(sent, in: value, start: selection.location, caret: latest.selection.location)
+          EditorInput.confirmed(sent, in: value, start: s1.location, caret: caret.location)
         { return }
       }
       throw Problem("couldn’t verify insertion. check the chat before copying.")
-    case (.other(let element, .selectedText), .other(let current, .selectedText))
+    case (.other(let element, .selectedText, _), .other(let current, .selectedText, _))
       where CFEqual(element, current):
-      guard
-        AXUIElementSetAttributeValue(element, kAXSelectedTextAttribute as CFString, text as CFString)
-          == .success
-      else {
+      guard let s1 = selection, let s2 = now.selection,
+        s1.location == s2.location, s1.length == s2.length
+      else { throw changed }
+      if AXUIElementSetAttributeValue(element, kAXSelectedTextAttribute as CFString, text as CFString)
+        == .success
+      {
+        return
+      }
+      guard !IsSecureEventInputEnabled() else {
         throw Problem("app rejected insertion. copy from history.")
       }
+      try await paste(text)
+    case (.other(let element, .paste, let window), .other(let current, .paste, let currentWindow)):
+      guard !IsSecureEventInputEnabled() else {
+        throw Problem("secure input is on. text stays in history.")
+      }
+      let sameElement = CFEqual(element, current)
+      let sameWindow =
+        window != nil && currentWindow != nil && CFEqual(window!, currentWindow!)
+      guard sameElement || sameWindow else { throw changed }
+      if sameElement, let s1 = selection, let s2 = now.selection,
+        s1.location != s2.location || s1.length != s2.length
+      {
+        throw changed
+      }
+      try await paste(text)
     case (.terminal(let window), .terminal(let current)) where CFEqual(window, current):
       try type(terminalChunks(text))
     default: throw changed
+    }
+  }
+
+  // Rich web/Office editors (Outlook, Gmail, Word, Teams, Notion, Slack) often ignore
+  // AXSelectedText mutations. Paste via Cmd+V while preserving the user's clipboard.
+  private func paste(_ text: String) async throws {
+    guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else {
+      throw Problem("focus or selection changed. text retained.")
+    }
+    let pb = NSPasteboard.general
+    let saved: [[NSPasteboard.PasteboardType: Data]] = (pb.pasteboardItems ?? []).map { item in
+      var data = [NSPasteboard.PasteboardType: Data]()
+      for type in item.types {
+        if let value = item.data(forType: type) { data[type] = value }
+      }
+      return data
+    }
+    pb.clearContents()
+    guard pb.setString(text, forType: .string) else {
+      throw Problem("could not paste into this app. copy from history.")
+    }
+    pb.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.TransientType"))
+    pb.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.AutoGeneratedType"))
+    let written = pb.changeCount
+    let source = CGEventSource(stateID: .combinedSessionState)
+    guard let down = CGEvent(
+      keyboardEventSource: source, virtualKey: CGKeyCode(kVK_ANSI_V), keyDown: true),
+      let up = CGEvent(
+        keyboardEventSource: source, virtualKey: CGKeyCode(kVK_ANSI_V), keyDown: false)
+    else {
+      throw Problem("could not paste into this app. copy from history.")
+    }
+    down.flags = .maskCommand
+    up.flags = .maskCommand
+    down.post(tap: .cghidEventTap)
+    up.post(tap: .cghidEventTap)
+    try? await Task.sleep(for: .milliseconds(220))
+    if pb.changeCount == written {
+      pb.clearContents()
+      if !saved.isEmpty {
+        let restored = saved.map { dict -> NSPasteboardItem in
+          let item = NSPasteboardItem()
+          for (type, data) in dict { item.setData(data, forType: type) }
+          return item
+        }
+        pb.writeObjects(restored)
+      }
     }
   }
   // Web editors may only consume one character from each key event. Neither

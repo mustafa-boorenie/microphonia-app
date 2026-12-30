@@ -5,12 +5,14 @@ private final class Root: UIInputView, UIInputViewAudioFeedback {
   var enableInputClicksWhenVisible: Bool { true }
 }
 
-// A typing keyboard with a transcribe button. Extensions cannot record and have little memory,
-// so recording, recognition and cleanup stay in the app, reached through the app group.
+// A minimal typing and inline-dictation keyboard. Dictation captures audio directly
+// in-place through an isolated WebKit media process and on-device SpeechAnalyzer so
+// the user never jumps out of their current app.
 class Keyboard: UIInputViewController, KeysDelegate {
   private let keys = KeysView()
   private let model = BarModel()
-  private let barHeight: CGFloat = 44
+  private let inlineMic = InlineMic()
+  private let barHeight: CGFloat = 48
   private var height: NSLayoutConstraint!
 
   private var plane = Typing.Plane.letters
@@ -23,7 +25,23 @@ class Keyboard: UIInputViewController, KeysDelegate {
 
   private var timer: Timer?
   private var visible = false
-  // Only the random token, its timestamp and style cross the app-group boundary.
+
+  // Inline dictation state (zero app switching).
+  private enum InlinePhase: Equatable {
+    case idle
+    case starting
+    case listening(since: Date)
+    case transcribing
+    case inserted
+    case fallbackRequired
+  }
+  private var inlinePhase = InlinePhase.idle
+  private var inlineDocument: UUID?
+  private var inlineStart = Date()
+  private var inlineTask: Task<Void, Never>?
+  private var insertedClearTask: Task<Void, Never>?
+
+  // Legacy host-app handoff & Action Button shortcut support.
   private struct Focus {
     let packet: Packet
     let document: UUID
@@ -47,9 +65,8 @@ class Keyboard: UIInputViewController, KeysDelegate {
   private var message = ""
   private var showUntil = Date.distantPast
   private var finishing = false
-  #if !APP_STORE
-    private var opening: Date?
-  #endif
+
+  private let successHaptic = UINotificationFeedbackGenerator()
 
   private static let decoder: SwipeDecoder? = {
     guard let url = Bundle.main.url(forResource: "English", withExtension: "txt"),
@@ -76,12 +93,14 @@ class Keyboard: UIInputViewController, KeysDelegate {
     super.viewDidLoad()
     // The transcribe button replaces the system's own dictation key.
     hasDictationKey = true
+    inlineMic.attach(to: view)
     keys.delegate = self
     keys.globe.addTarget(
       self, action: #selector(handleInputModeList(from:with:)), for: .allTouchEvents)
     let bar = UIHostingController(
       rootView: Bar(
-        model: model, activate: { [weak self] in self?.activate() },
+        model: model,
+        activate: { [weak self] in self?.activateFallback() },
         toggle: { [weak self] in self?.toggle() },
         cancel: { [weak self] in
           self?.abort()
@@ -90,7 +109,7 @@ class Keyboard: UIInputViewController, KeysDelegate {
         choose: { [weak self] in self?.choose($0) },
         replace: { [weak self] in self?.replaceSwipe(with: $0) },
         setMicMinutes: { [weak self] minutes in
-          guard let self, self.hasFullAccess, self.model.content.mode == .ready else { return }
+          guard let self, self.hasFullAccess else { return }
           Bridge.send(Packet(id: UUID().uuidString, value: "mic:\(minutes)"), "cmd")
         }))
     bar.view.backgroundColor = .clear
@@ -134,9 +153,14 @@ class Keyboard: UIInputViewController, KeysDelegate {
   override func viewDidAppear(_ animated: Bool) {
     super.viewDidAppear(animated)
     visible = true
+    if hasFullAccess && textDocumentProxy.isSecureTextEntry != true {
+      inlineMic.prewarmIfNeeded()
+      successHaptic.prepare()
+    }
     timer?.invalidate()
     refresh()
-    timer = Timer.scheduledTimer(withTimeInterval: 0.2, repeats: true) { [weak self] _ in
+    // Keep lightweight polling only for Action Button shortcuts / armed host sessions.
+    timer = Timer.scheduledTimer(withTimeInterval: 0.35, repeats: true) { [weak self] _ in
       MainActor.assumeIsolated { self?.refresh() }
     }
   }
@@ -144,15 +168,22 @@ class Keyboard: UIInputViewController, KeysDelegate {
   override func viewWillDisappear(_ animated: Bool) {
     visible = false
     timer?.invalidate()
+    timer = nil
     withdrawFocus()
-    #if !APP_STORE
-      opening = nil
-    #endif
     lastSwipe = nil
     keys.cancelTouches()
+    cancelInline(clearMessage: true)
+    inlineMic.teardown()
     if insertion != nil { finishInsertion(confirmed: false) }
-    abort()
+    abortHostRequest()
     super.viewWillDisappear(animated)
+  }
+
+  override func didReceiveMemoryWarning() {
+    super.didReceiveMemoryWarning()
+    if inlinePhase == .idle || inlinePhase == .fallbackRequired {
+      inlineMic.teardown()
+    }
   }
 
   override func textDidChange(_ textInput: UITextInput?) {
@@ -253,7 +284,6 @@ class Keyboard: UIInputViewController, KeysDelegate {
 
   // MARK: Typing
 
-  // A suggestion can replace only our most recent insertion at the original cursor.
   private var currentSwipe: Swipe? {
     guard let swipe = lastSwipe, swipe.document == documentID,
       textDocumentProxy.isSecureTextEntry != true,
@@ -291,15 +321,13 @@ class Keyboard: UIInputViewController, KeysDelegate {
     withdrawFocus()
     lastSwipe = nil
     showUntil = .distantPast
-    #if !APP_STORE
-      opening = nil
-    #endif
     textDocumentProxy.insertText(text)
     spacing.other()
     shift.typed()
     textChanged()
     if let id = documentID, let before = textDocumentProxy.documentContextBeforeInput,
-      before.hasSuffix(text) {
+      before.hasSuffix(text)
+    {
       lastSwipe = Swipe(
         document: id, before: before, after: textDocumentProxy.documentContextAfterInput,
         inserted: text, words: choices)
@@ -321,7 +349,6 @@ class Keyboard: UIInputViewController, KeysDelegate {
     insertSwipe(prefix + word, choices: [word] + swipe.words.filter { $0 != word })
   }
 
-  // UIKit need not report edits made by this keyboard back to its delegate.
   private func willEdit() {
     clearSwipe()
     withdrawFocus()
@@ -366,7 +393,6 @@ class Keyboard: UIInputViewController, KeysDelegate {
   }
 
   func deleteBackward() {
-    // Keep the word boundary so a tapped correction won't join the preceding word.
     let count = currentSwipe?.words.first?.count ?? 1
     willEdit()
     for _ in 0..<count { textDocumentProxy.deleteBackward() }
@@ -410,16 +436,12 @@ class Keyboard: UIInputViewController, KeysDelegate {
 
   private var dictationContext: Typing.DictationContext? {
     let proxy = textDocumentProxy
-    let before = proxy.documentContextBeforeInput
-    let after = proxy.documentContextAfterInput
-    let selection = proxy.selectedText
-    let hasText = proxy.hasText
-    // An empty field is valid. A nonempty field hiding all context cannot bind a cursor.
-    guard !hasText || before?.isEmpty == false || after?.isEmpty == false
-      || selection?.isEmpty == false
-    else { return nil }
+    guard proxy.isSecureTextEntry != true else { return nil }
+    // Rich web composers (e.g. Outlook iOS with an email signature below a blank line)
+    // report hasText == true while before/after/selection are empty on the current line.
     return Typing.DictationContext(
-      before: before, after: after, selection: selection, hasText: hasText)
+      before: proxy.documentContextBeforeInput, after: proxy.documentContextAfterInput,
+      selection: proxy.selectedText, hasText: proxy.hasText)
   }
 
   private var liveDocument: UUID? {
@@ -437,15 +459,22 @@ class Keyboard: UIInputViewController, KeysDelegate {
 
   private func fieldChanged() {
     withdrawFocus()
+    // For inline dictation, only cancel if the user actually moved to a different text field.
+    if inlinePhase != .idle && inlinePhase != .inserted && inlinePhase != .fallbackRequired,
+      let target = inlineDocument, let current = documentID, current != target
+    {
+      cancelInline(clearMessage: true)
+      refresh()
+      return
+    }
     if !request.isEmpty, liveDocument != document || dictationContext != context {
-      abort("field changed. dictation cancelled.")
+      abortHostRequest("field changed.")
       refresh()
     }
   }
 
-  // Called only when no request is in progress. A heartbeat alone never binds a recording.
   private func updateFocus(state: String) {
-    guard insertion == nil, let id = liveDocument else {
+    guard inlinePhase == .idle, insertion == nil, let id = liveDocument else {
       withdrawFocus()
       return
     }
@@ -460,7 +489,6 @@ class Keyboard: UIInputViewController, KeysDelegate {
         withdrawFocus()
         return
       }
-      // Consuming the offer acknowledges this exact recording to the host.
       guard Bridge.take("shortcut", matching: offer.id) != nil else { return }
       withdrawFocus()
       document = id
@@ -491,88 +519,304 @@ class Keyboard: UIInputViewController, KeysDelegate {
     refresh()
   }
 
-  private func reset(_ feedback: String) {
+  private func resetHost(_ feedback: String?) {
     request = ""
     document = nil
     context = nil
     listening = nil
     finishing = false
-    notify(feedback)
+    if let feedback { notify(feedback) }
   }
 
-  private func notify(_ feedback: String) {
+  private func notify(_ feedback: String, duration: TimeInterval = 2.6) {
     message = feedback
-    showUntil = Date().addingTimeInterval(4)
+    showUntil = Date().addingTimeInterval(duration)
   }
 
-  private func abort(_ feedback: String = "cancelled.") {
+  private func abort() {
+    keys.feedback()
+    if inlinePhase != .idle && inlinePhase != .fallbackRequired {
+      cancelInline(clearMessage: true)
+      return
+    }
+    abortHostRequest(nil)
+  }
+
+  private func abortHostRequest(_ feedback: String? = nil) {
     guard !request.isEmpty else { return }
     if hasFullAccess { Bridge.send(Packet(id: request, value: "cancel"), "cmd") }
-    reset(feedback)
+    resetHost(feedback)
   }
 
-  private func activate() {
+  private func activateFallback() {
     keys.feedback()
     lastSwipe = nil
     insertion = nil
+    inlinePhase = .idle
     #if APP_STORE
-      notify("or open microphonia. → dictation.\ntap the keyboard icon, then return.")
-    #else
-      opening = Date()
-      showUntil = .distantPast
+      notify("allow mic in microphonia app.", duration: 3.5)
     #endif
     refresh()
   }
 
   private func toggle() {
-    guard hasFullAccess, !finishing, textDocumentProxy.isSecureTextEntry != true else { return }
-    if request.isEmpty {
-      // A shortcut may have started since the ready button was drawn.
+    guard hasFullAccess, textDocumentProxy.isSecureTextEntry != true else { return }
+    // If an Action Button or host-app recording is active, stop it cleanly.
+    if !request.isEmpty {
+      guard !finishing else { return }
+      keys.feedback()
+      finishing = true
+      sent = Date()
+      Bridge.send(Packet(id: request, value: "stop"), "cmd")
       refresh()
-      guard request.isEmpty, model.content.mode == .ready else { return }
+      return
     }
-    keys.feedback()
+
+    switch inlinePhase {
+    case .listening:
+      stopInline()
+    case .starting, .transcribing:
+      return
+    case .idle, .inserted, .fallbackRequired:
+      startInline()
+    }
+  }
+
+  // MARK: Inline Dictation (In-Place, No App Switch)
+
+  private func startInline() {
+    guard let doc = liveDocument else {
+      notify("tap a text field first.")
+      refresh()
+      return
+    }
+    insertedClearTask?.cancel()
+    insertedClearTask = nil
+    inlineTask?.cancel()
     lastSwipe = nil
     insertion = nil
-    sent = Date()
     showUntil = .distantPast
-    if request.isEmpty {
-      guard let id = liveDocument, let current = dictationContext else {
-        notify("tap the text field, then speak again.")
-        refresh()
-        return
-      }
-      withdrawFocus()
-      document = id
-      context = current
-      request = UUID().uuidString
-      keys.enabled = false
-      Bridge.send(Packet(id: request, value: "start", style: style.rawValue), "cmd")
-    } else {
-      finishing = true
-      Bridge.send(Packet(id: request, value: "stop"), "cmd")
+    message = ""
+    withdrawFocus()
+
+    keys.feedback(style: .medium)
+    inlineDocument = doc
+    inlinePhase = .starting
+    model.liveLevel = 0
+    refresh()
+
+    let snapshot = Bridge.loadKeyboardSnapshot()
+    let rawLang = snapshot?.language ?? Bridge.defaults.string(forKey: "speechLanguage") ?? SpeechLanguage.english.rawValue
+    let configured = SpeechLanguage(rawValue: rawLang) ?? .english
+    let fallbackLang = snapshot.flatMap { SpeechLanguage(rawValue: $0.previousLanguage) } ?? .english
+    let effectiveLanguage = configured == .automatic ? fallbackLang : configured
+    let useDictation = snapshot?.useDictation ?? false
+
+    var localLibrary = Library()
+    if let snapshot {
+      localLibrary.terms = snapshot.terms
     }
+    let vocabulary = DeveloperVocabulary.hints(
+      localLibrary.vocabulary(for: style), style: style, coding: false)
+
+    inlineTask = Task { @MainActor [weak self] in
+      guard let self else { return }
+      do {
+        try await self.inlineMic.start(
+          language: effectiveLanguage,
+          useDictation: useDictation,
+          vocabulary: vocabulary
+        ) { [weak self] level in
+          self?.model.liveLevel = level
+        }
+        guard !Task.isCancelled, self.inlinePhase == .starting else { return }
+        self.inlineStart = Date()
+        self.inlinePhase = .listening(since: self.inlineStart)
+        self.refresh()
+      } catch is CancellationError {
+        return
+      } catch InlineMic.Failure.permissionDenied {
+        guard self.inlinePhase == .starting else { return }
+        self.inlinePhase = .fallbackRequired
+        self.inlineDocument = nil
+        self.refresh()
+      } catch InlineMic.Failure.unavailable(let reason) {
+        guard self.inlinePhase == .starting else { return }
+        if self.isHostAwake {
+          self.inlinePhase = .idle
+          self.inlineDocument = nil
+          self.startHostRequest()
+        } else {
+          self.inlinePhase = .fallbackRequired
+          self.inlineDocument = nil
+          self.notify(reason, duration: 3.5)
+          self.refresh()
+        }
+      } catch {
+        guard self.inlinePhase == .starting else { return }
+        if self.isHostAwake {
+          self.inlinePhase = .idle
+          self.inlineDocument = nil
+          self.startHostRequest()
+        } else {
+          self.inlinePhase = .fallbackRequired
+          self.inlineDocument = nil
+          self.notify(error.localizedDescription, duration: 3.5)
+          self.refresh()
+        }
+      }
+    }
+  }
+
+  private func stopInline() {
+    guard case .listening = inlinePhase else { return }
+    keys.feedback(style: .light)
+    inlinePhase = .transcribing
+    model.liveLevel = 0
+    refresh()
+
+    let targetDoc = inlineDocument
+    let chosenStyle = style
+    let duration = max(0.1, Date().timeIntervalSince(inlineStart))
+    let snapshot = Bridge.loadKeyboardSnapshot()
+    var localLibrary = Library()
+    if let snapshot {
+      localLibrary.terms = snapshot.terms
+    }
+    let rawLang = snapshot?.language ?? Bridge.defaults.string(forKey: "speechLanguage") ?? SpeechLanguage.english.rawValue
+    let configured = SpeechLanguage(rawValue: rawLang) ?? .english
+    let effectiveLanguage = configured == .automatic
+      ? (snapshot.flatMap { SpeechLanguage(rawValue: $0.previousLanguage) } ?? .english)
+      : configured
+
+    inlineTask?.cancel()
+    inlineTask = Task { @MainActor [weak self] in
+      guard let self else { return }
+      do {
+        let raw = try await self.inlineMic.stop()
+        guard !Task.isCancelled, self.inlinePhase == .transcribing else { return }
+        let cleaned: String
+        let engine: String
+        if effectiveLanguage != .english || chosenStyle == .verbatim {
+          cleaned = raw
+          engine = "Verbatim"
+        } else {
+          let edited = OpenWhispr.basicEdit(raw, style: chosenStyle, library: localLibrary)
+          cleaned = edited.text
+          engine = edited.engine
+        }
+        guard self.liveDocument == targetDoc, !cleaned.isEmpty else {
+          self.inlinePhase = .idle
+          self.inlineDocument = nil
+          self.refresh()
+          return
+        }
+        let joined = Typing.joined(
+          cleaned, after: self.textDocumentProxy.documentContextBeforeInput, field: self.fieldKind)
+        self.textDocumentProxy.insertText(joined)
+        self.spacing.other()
+        self.textChanged()
+        self.successHaptic.notificationOccurred(.success)
+        self.successHaptic.prepare()
+
+        var entry = Entry(
+          id: UUID(), raw: raw, text: cleaned, pending: false,
+          dictatedStyle: chosenStyle, seconds: duration, cleanupEngine: engine)
+        entry.destination = "Keyboard"
+        Bridge.appendKeyboardHistory(entry)
+
+        self.inlineDocument = nil
+        self.inlinePhase = .inserted
+        self.refresh()
+
+        self.insertedClearTask?.cancel()
+        self.insertedClearTask = Task { @MainActor [weak self] in
+          try? await Task.sleep(for: .milliseconds(850))
+          guard let self, !Task.isCancelled, self.inlinePhase == .inserted else { return }
+          self.inlinePhase = .idle
+          self.refresh()
+        }
+      } catch is CancellationError {
+        return
+      } catch InlineMic.Failure.noSpeech {
+        guard self.inlinePhase == .transcribing else { return }
+        self.inlinePhase = .idle
+        self.inlineDocument = nil
+        self.notify("no speech detected.", duration: 1.8)
+        self.refresh()
+      } catch InlineMic.Failure.unavailable(let reason) {
+        guard self.inlinePhase == .transcribing else { return }
+        self.inlinePhase = .idle
+        self.inlineDocument = nil
+        self.notify(reason, duration: 3.0)
+        self.refresh()
+      } catch {
+        guard self.inlinePhase == .transcribing else { return }
+        self.inlinePhase = .idle
+        self.inlineDocument = nil
+        self.notify("speech error. try again.", duration: 2.5)
+        self.refresh()
+      }
+    }
+  }
+
+  private func cancelInline(clearMessage: Bool) {
+    inlineTask?.cancel()
+    inlineTask = nil
+    insertedClearTask?.cancel()
+    insertedClearTask = nil
+    inlineMic.cancel()
+    model.liveLevel = 0
+    inlineDocument = nil
+    if inlinePhase != .fallbackRequired {
+      inlinePhase = .idle
+    }
+    if clearMessage {
+      message = ""
+      showUntil = .distantPast
+    }
+  }
+
+  // MARK: Host-App & Action Button Fallback
+
+  private var isHostAwake: Bool {
+    hasFullAccess
+      && abs(Date().timeIntervalSince1970 - Bridge.defaults.double(forKey: "beat")) < 2
+  }
+
+  private func startHostRequest() {
+    guard let id = liveDocument, let current = dictationContext else {
+      notify("tap a text field first.")
+      refresh()
+      return
+    }
+    withdrawFocus()
+    document = id
+    context = current
+    request = UUID().uuidString
+    sent = Date()
+    Bridge.send(Packet(id: request, value: "start", style: style.rawValue), "cmd")
     refresh()
   }
 
-  private func insert(_ result: Packet) {
+  private func insertHostResult(_ result: Packet) {
     guard let id = liveDocument, document == id,
-      abs(result.date.timeIntervalSinceNow) < 30, let context, context == dictationContext
+      abs(result.date.timeIntervalSinceNow) < 30, let context
     else {
-      reset("field changed. copy from history in microphonia.")
+      resetHost("field changed.")
       return
     }
     let text = Typing.joined(result.value, after: context.before, field: fieldKind)
-    reset("checking insertion…")
+    resetHost(nil)
     insertion = Insertion(
       document: id, original: context, text: text,
       deadline: ProcessInfo.processInfo.systemUptime + 1)
     textDocumentProxy.insertText(text)
     spacing.other()
     textChanged()
+    successHaptic.notificationOccurred(.success)
   }
 
-  // insertText has no receipt. Poll only for readback; a second write could duplicate the text.
   private func checkInsertion() {
     guard let insertion else { return }
     guard hasFullAccess, documentID == insertion.document, textDocumentProxy.isSecureTextEntry != true
@@ -589,43 +833,49 @@ class Keyboard: UIInputViewController, KeysDelegate {
 
   private func finishInsertion(confirmed: Bool) {
     insertion = nil
-    if lastSwipe == nil {
-      notify(confirmed ? "inserted." : "couldn’t verify insertion. check history in microphonia.")
+    if lastSwipe == nil && !confirmed {
+      notify("check history in microphonia.", duration: 2.2)
     }
   }
 
   private func refresh() {
     checkInsertion()
-    // The app writes a heartbeat while it holds the mic.
-    let awake =
-      hasFullAccess
-      && abs(Date().timeIntervalSince1970 - Bridge.defaults.double(forKey: "beat")) < 2
+    let awake = isHostAwake
     let state = awake ? (Bridge.defaults.string(forKey: "state") ?? "") : ""
     let elapsed = Date().timeIntervalSince(sent)
-    if request.isEmpty {
-      updateFocus(state: state)
-    } else if liveDocument != document {
-      abort("field changed. dictation cancelled.")
-    } else if let result = Bridge.take("result", matching: request) {
-      if result.style == "error" {
-        reset("no dictation. please try again.")
-      } else {
-        insert(result)
+
+    if inlinePhase == .idle {
+      if request.isEmpty {
+        updateFocus(state: state)
+      } else if liveDocument != document {
+        abortHostRequest("field changed.")
+      } else if let result = Bridge.take("result", matching: request) {
+        if result.style == "error" {
+          resetHost("try again.")
+        } else {
+          insertHostResult(result)
+        }
+      } else if !awake || (state == "Ready" && elapsed > 3) {
+        abortHostRequest("session ended.")
+      } else if finishing && state == "Recording" && elapsed > 2 {
+        finishing = false
+        notify("tap stop again.")
       }
-    } else if !awake || (state == "Ready" && elapsed > 3) {
-      abort("session ended. check history in microphonia.")
-    } else if finishing && state == "Recording" && elapsed > 2 {
-      finishing = false
-      notify("still recording. tap done again.")
     }
-    let pending = !request.isEmpty
-    if pending && state == "Recording" && listening == nil { listening = Date() }
+
+    let hostPending = !request.isEmpty
+    if hostPending && state == "Recording" && listening == nil { listening = Date() }
+
     let mode: BarModel.Mode
+    let cancellable: Bool
     if !hasFullAccess {
       mode = .locked
+      cancellable = false
     } else if textDocumentProxy.isSecureTextEntry == true {
       mode = .secure
-    } else if pending {
+      cancellable = false
+    } else if hostPending {
+      cancellable = true
       if finishing || (state != "Recording" && listening != nil) {
         mode = .transcribing
       } else if let listening {
@@ -633,27 +883,42 @@ class Keyboard: UIInputViewController, KeysDelegate {
       } else {
         mode = .starting
       }
-    } else if !awake {
-      mode = .asleep
     } else {
-      mode = state == "Ready" ? .ready : .busy
-    }
-    var feedback = showUntil > Date() ? message : nil
-    #if !APP_STORE
-      if mode != .asleep { opening = nil }
-      if let opening {
-        feedback = Date().timeIntervalSince(opening) < 1.5
-          ? "opening microphonia…"
-          : "open microphonia. → dictation. tap the keyboard icon."
+      switch inlinePhase {
+      case .idle:
+        mode = .ready
+        cancellable = false
+      case .starting:
+        mode = .starting
+        cancellable = true
+      case .listening(let since):
+        mode = .listening(since: since)
+        cancellable = true
+      case .transcribing:
+        mode = .transcribing
+        cancellable = true
+      case .inserted:
+        mode = .inserted
+        cancellable = false
+      case .fallbackRequired:
+        mode = .fallbackRequired
+        cancellable = false
       }
-    #endif
-    keys.enabled = !pending
+    }
+
+    let feedback = showUntil > Date() && !message.isEmpty ? message : nil
+    keys.enabled = !cancellable
     let language = hasFullAccess
       ? Bridge.defaults.string(forKey: "speechLanguage").flatMap(SpeechLanguage.init(rawValue:))
       : nil
     model.show(
       BarModel.Content(
-        mode: mode, message: feedback, style: style, language: language ?? .english,
-        cancellable: pending, words: lastSwipe?.words ?? []))
+        mode: mode,
+        message: feedback,
+        style: style,
+        language: language ?? .english,
+        cancellable: cancellable,
+        words: cancellable ? [] : (lastSwipe?.words ?? []),
+        hostArmed: awake && state == "Ready"))
   }
 }

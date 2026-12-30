@@ -255,7 +255,7 @@ struct Meter: View {
       VStack(spacing: 16) {
         if let mode = s.active {
           Text(mode.rawValue.lowercased() + ".").font(.subheadline.weight(.medium))
-          Meter(level: s.micLevel, bars: 36, amplitude: 56)
+          Meter(level: s.micLevel, bars: 24, amplitude: 32)
           Text(s.started, style: .timer).font(.largeTitle.monospacedDigit()).fixedSize()
         } else {
           DictationStats(activity: s.activity)

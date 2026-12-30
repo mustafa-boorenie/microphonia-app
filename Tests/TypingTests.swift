@@ -104,6 +104,9 @@ final class TypingTests: XCTestCase {
     XCTAssertFalse(empty.confirmsInsertion("hola", from: empty))
     XCTAssertFalse(hidden.confirmsInsertion("hola", from: empty))
     XCTAssertTrue(visible.confirmsInsertion("hola", from: empty))
+    // Rich web mail composers (e.g. Outlook iOS with signature below a blank line)
+    // start with hasText == true and empty before/after, then report inserted text in before.
+    XCTAssertTrue(visible.confirmsInsertion("hola", from: hidden))
   }
 
   func testDictationNeedsNewTextAtTheCursorBeforeConfirming() {

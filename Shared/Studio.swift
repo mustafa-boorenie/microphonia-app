@@ -19,6 +19,9 @@ import SwiftUI
   @Published private(set) var activity = ActivitySummary(Library())
   private var summaryTask: Task<Void, Never>?
   func refreshActivity() {
+    #if os(iOS)
+      importKeyboardHistory()
+    #endif
     summaryTask?.cancel()
     let copy = db
     summaryTask = Task {
@@ -68,6 +71,7 @@ import SwiftUI
       UserDefaults.standard.set(language.rawValue, forKey: "speechLanguage")
       #if os(iOS)
         Bridge.defaults.set(language.rawValue, forKey: "speechLanguage")
+        syncKeyboardSnapshot()
       #endif
       needsPreparation = true
       status = "prepare offline speech for \(language.label)"
@@ -77,6 +81,9 @@ import SwiftUI
     didSet {
       UserDefaults.standard.set(useDictation, forKey: "useDictation")
       needsPreparation = true
+      #if os(iOS)
+        syncKeyboardSnapshot()
+      #endif
     }
   }
   @Published var needsPreparation = UserDefaults.standard.bool(forKey: "needsSpeechPreparation") {
@@ -333,6 +340,8 @@ import SwiftUI
         }
       }
       pathMonitor.start(queue: pathQueue)
+      syncKeyboardSnapshot()
+      importKeyboardHistory()
     #endif
     let meterTimer = Timer(timeInterval: 0.15, repeats: true) { [weak self] _ in
       Task { @MainActor in self?.tick() }
@@ -344,7 +353,30 @@ import SwiftUI
     guard loaded else { throw Problem("library could not load. check storage.") }
     try JSONEncoder().encode(db).write(to: file, options: .atomic)
     try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+    #if os(iOS)
+      syncKeyboardSnapshot()
+    #endif
   }
+  #if os(iOS)
+    private func syncKeyboardSnapshot() {
+      guard loaded else { return }
+      Bridge.saveKeyboardSnapshot(
+        KeyboardSnapshot(
+          terms: db.terms, useDictation: useDictation,
+          language: language.rawValue, previousLanguage: previousLanguage.rawValue))
+    }
+
+    private func importKeyboardHistory() {
+      guard loaded else { return }
+      let pending = Bridge.drainKeyboardHistory()
+      guard !pending.isEmpty else { return }
+      let existing = Set(db.history.map(\.id))
+      let fresh = pending.filter { !existing.contains($0.id) }
+      guard !fresh.isEmpty else { return }
+      db.history.insert(contentsOf: fresh, at: 0)
+      save()
+    }
+  #endif
   func save() { do { try persist() } catch { status = error.localizedDescription } }
   func openComparison() {
     guard loaded else {

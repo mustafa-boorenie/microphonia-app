@@ -65,7 +65,8 @@ struct SetupGuide: View {
           TextEditor(text: $trial).focused($typing).frame(height: 72)
             .accessibilityLabel("dictation trial.")
           if s.capturing {
-            Label("listening…", systemImage: "waveform").foregroundStyle(.orange)
+            Label("listening…", systemImage: "waveform")
+              .foregroundStyle(.primary)
           } else if s.status != "ready." {
             Text(s.status).font(.callout).foregroundStyle(.secondary)
           }

@@ -303,6 +303,7 @@ struct Pill: View {
 
   private var recording: some View {
     Meter(level: s.micLevel, bars: 11, amplitude: 14)
+      .foregroundStyle(.white)
       .opacity(s.capturing ? 1 : 0.4)
       .frame(width: 92, height: 28)
   }

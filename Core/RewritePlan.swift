@@ -156,8 +156,11 @@ extension Library {
 
 enum DeveloperVocabulary {
   // Keep ambiguous names like Railway, Cursor and Docker out of general prose.
+  // Include high-frequency negative contractions whose glottalized final "t" is
+  // often dropped in American English speech recognition.
   static let common = [
     "Microphonia", "SQL", "Cloudflare", "GitHub", "GitLab", "Tailscale", "ChatGPT", "OpenAI",
+    "can't", "won't", "don't", "didn't", "couldn't", "wouldn't", "shouldn't", "isn't", "aren't",
   ]
   private static let technical = [
     "Railway", "Vercel", "Supabase", "Netlify", "Firebase", "Heroku", "DigitalOcean",

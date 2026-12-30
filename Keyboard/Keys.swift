@@ -6,9 +6,10 @@ enum Palette {
   }
   static let ink = gray(0, 1)
   static let paper = gray(1, 0)
-  static let character = gray(1, 0.42)
-  static let function = gray(0.72, 0.27)
-  static let pressed = gray(0.84, 0.55)
+  static let character = gray(1, 0.34)
+  static let function = gray(0.76, 0.21)
+  static let pressed = gray(0.86, 0.48)
+  static let calloutBorder = gray(0.82, 0.42)
 }
 
 @MainActor protocol KeysDelegate: AnyObject {
@@ -32,11 +33,11 @@ private final class CapView: UIView {
     self.cap = cap
     super.init(frame: .zero)
     isUserInteractionEnabled = false
-    layer.cornerRadius = 8
+    layer.cornerRadius = 6
     layer.cornerCurve = .continuous
     layer.shadowColor = UIColor.black.cgColor
     layer.shadowOffset = CGSize(width: 0, height: 1)
-    layer.shadowOpacity = 0.3
+    layer.shadowOpacity = 0.26
     layer.shadowRadius = 0
     label.textAlignment = .center
     label.textColor = Palette.ink
@@ -53,11 +54,11 @@ private final class CapView: UIView {
     super.layoutSubviews()
     label.frame = bounds.insetBy(dx: 2, dy: 0)
     icon.frame = bounds
-    layer.shadowPath = UIBezierPath(roundedRect: bounds, cornerRadius: 8).cgPath
+    layer.shadowPath = UIBezierPath(roundedRect: bounds, cornerRadius: 6).cgPath
   }
   func symbol(_ name: String?) {
     icon.image = name.flatMap {
-      UIImage(systemName: $0, withConfiguration: UIImage.SymbolConfiguration(pointSize: 18))
+      UIImage(systemName: $0, withConfiguration: UIImage.SymbolConfiguration(pointSize: 17.5, weight: .regular))
     }
     label.isHidden = name != nil
   }
@@ -73,7 +74,12 @@ final class KeysView: UIView {
     didSet {
       guard enabled != oldValue else { return }
       if !enabled { cancelTouches() }
-      for view in caps { view.alpha = enabled || view.cap.key == .globe ? 1 : 0.35 }
+      let targetAlpha: CGFloat = enabled ? 1 : 0.36
+      UIView.animate(withDuration: 0.18, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction]) {
+        for view in self.caps {
+          view.alpha = view.cap.key == .globe ? 1 : targetAlpha
+        }
+      }
     }
   }
 
@@ -85,6 +91,8 @@ final class KeysView: UIView {
   private var returnEnabled = true
   private var rows: [[CapView]] = []
   private var caps: [CapView] { rows.flatMap { $0 } }
+  private weak var globeCap: CapView?
+  private weak var highlightedCap: CapView?
 
   private struct Track {
     let start: Typing.Key
@@ -98,8 +106,10 @@ final class KeysView: UIView {
   private var repeater: Timer?
   private var repeats = 0
   private var holding: Timer?
+  private var scrubbing = false
   private let callout = UILabel()
-  private lazy var haptics = UIImpactFeedbackGenerator(style: .light, view: self)
+  private lazy var lightHaptic = UIImpactFeedbackGenerator(style: .light, view: self)
+  private lazy var mediumHaptic = UIImpactFeedbackGenerator(style: .medium, view: self)
 
   // A second finger commits the previous character, so only one path can be live.
   private var swipeTouch: UITouch?
@@ -116,36 +126,72 @@ final class KeysView: UIView {
     isMultipleTouchEnabled = true
     callout.textAlignment = .center
     callout.textColor = Palette.ink
-    callout.font = .systemFont(ofSize: 32)
+    callout.font = .systemFont(ofSize: 32, weight: .regular)
     callout.backgroundColor = Palette.character
-    callout.layer.cornerRadius = 10
+    callout.layer.cornerRadius = 9
     callout.layer.cornerCurve = .continuous
-    callout.layer.masksToBounds = true
     callout.layer.borderWidth = 0.5
-    callout.layer.borderColor = UIColor.gray.cgColor
+    callout.layer.shadowColor = UIColor.black.cgColor
+    callout.layer.shadowOffset = CGSize(width: 0, height: 3)
+    callout.layer.shadowOpacity = 0.22
+    callout.layer.shadowRadius = 6
     callout.isHidden = true
     callout.isAccessibilityElement = false
     trail.fillColor = nil
-    trail.lineWidth = 5
+    trail.lineWidth = 4.5
     trail.lineCap = .round
     trail.lineJoin = .round
     trail.opacity = 0
     trail.zPosition = 1
     trail.masksToBounds = true
     layer.addSublayer(trail)
-    globe.addAction(UIAction { [weak self] _ in self?.feedback() }, for: .touchDown)
+    globe.addAction(UIAction { [weak self] _ in
+      self?.feedback()
+      self?.setGlobePressed(true)
+    }, for: .touchDown)
+    globe.addAction(UIAction { [weak self] _ in
+      self?.setGlobePressed(false)
+    }, for: [.touchUpInside, .touchUpOutside, .touchCancel, .touchDragExit])
     globe.accessibilityLabel = "switch keyboard."
+    registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: KeysView, _) in
+      self.updateDynamicLayers()
+    }
+    updateDynamicLayers()
   }
   required init?(coder: NSCoder) { nil }
 
-  override func didMoveToWindow() {
-    super.didMoveToWindow()
-    if window != nil { haptics.prepare() }
+  private func updateDynamicLayers() {
+    callout.layer.borderColor = Palette.calloutBorder.resolvedColor(with: traitCollection).cgColor
+    trail.strokeColor = Palette.ink.resolvedColor(with: traitCollection).cgColor
+    let dark = traitCollection.userInterfaceStyle == .dark
+    for view in caps {
+      view.layer.shadowOpacity = dark ? 0.38 : 0.22
+    }
   }
 
-  func feedback() {
-    haptics.impactOccurred()
-    haptics.prepare()
+  private func setGlobePressed(_ pressed: Bool) {
+    guard let globeCap else { return }
+    style(globeCap)
+    if pressed { globeCap.backgroundColor = Palette.pressed }
+  }
+
+  override func didMoveToWindow() {
+    super.didMoveToWindow()
+    if window != nil {
+      lightHaptic.prepare()
+      mediumHaptic.prepare()
+    }
+  }
+
+  func feedback(style: UIImpactFeedbackGenerator.FeedbackStyle = .light) {
+    switch style {
+    case .medium:
+      mediumHaptic.impactOccurred()
+      mediumHaptic.prepare()
+    default:
+      lightHaptic.impactOccurred()
+      lightHaptic.prepare()
+    }
   }
 
   func render(
@@ -168,13 +214,16 @@ final class KeysView: UIView {
 
   private func build() {
     swipeTouch = nil
+    highlightedCap = nil
+    globeCap = nil
     trail.removeAllAnimations()
     for view in subviews { view.removeFromSuperview() }
     rows = Typing.rows(plane, field: field, globe: showsGlobe).map { $0.map(CapView.init) }
     for view in caps {
-      view.alpha = enabled || view.cap.key == .globe ? 1 : 0.35
+      view.alpha = enabled || view.cap.key == .globe ? 1 : 0.36
       addSubview(view)
       if view.cap.key == .globe {
+        globeCap = view
         view.isAccessibilityElement = false
         addSubview(globe)
       }
@@ -183,6 +232,7 @@ final class KeysView: UIView {
     addSubview(callout)
     // Fingers still down keep their meaning; only the highlighted view is gone.
     for touch in tracks.keys { tracks[touch]?.cap = nil }
+    updateDynamicLayers()
     setNeedsLayout()
   }
 
@@ -195,7 +245,7 @@ final class KeysView: UIView {
       let shown = plane == .letters && shift != .off && value.count == 1 ? value.uppercased() : value
       color = Palette.character
       label.text = shown
-      label.font = .systemFont(ofSize: value.count > 1 ? 16 : (plane == .letters ? 25 : 22))
+      label.font = .systemFont(ofSize: value.count > 1 ? 15.5 : (plane == .letters ? 24 : 21))
       view.accessibilityLabel = shown
     case .shift:
       view.symbol(shift == .locked ? "capslock.fill" : (shift == .on ? "shift.fill" : "shift"))
@@ -209,11 +259,11 @@ final class KeysView: UIView {
     case .space:
       color = Palette.character
       label.text = "space"
-      label.font = .systemFont(ofSize: 16)
+      label.font = .systemFont(ofSize: 15.5)
       view.accessibilityLabel = "space."
     case .plane(let target):
       label.text = target == .letters ? "ABC" : (target == .numbers ? "123" : "#+=")
-      label.font = .systemFont(ofSize: 16)
+      label.font = .systemFont(ofSize: 15.5, weight: .medium)
       view.accessibilityLabel =
         target == .letters ? "letters." : (target == .numbers ? "numbers." : "symbols.")
     case .enter:
@@ -223,9 +273,9 @@ final class KeysView: UIView {
       default: view.symbol(nil)
       }
       label.text = returnTitle
-      label.font = .systemFont(ofSize: 16, weight: .semibold)
-      // A field with an action gets the solid key, as the system keyboard does in blue.
-      if returnTitle != nil {
+      label.font = .systemFont(ofSize: 15.5, weight: .semibold)
+      // A field with an action gets the solid monochrome key when enabled.
+      if returnTitle != nil && returnEnabled {
         color = Palette.ink
         text = Palette.paper
       }
@@ -240,27 +290,31 @@ final class KeysView: UIView {
   override func layoutSubviews() {
     super.layoutSubviews()
     guard !rows.isEmpty else { return }
-    let unit = (bounds.width - 3) / 10
-    let height = bounds.height / CGFloat(rows.count)
-    let gap = height > 46 ? 11.0 : 6.0
+    let topPad: CGFloat = 4
+    let bottomPad: CGFloat = 2
+    let usableHeight = max(0, bounds.height - topPad - bottomPad)
+    let unit = (bounds.width - 4) / 10
+    let height = usableHeight / CGFloat(rows.count)
+    let gap: CGFloat = height > 45 ? 10.0 : 6.0
     for (index, row) in rows.enumerated() {
       let fixed = row.reduce(0.0) { $0 + $1.cap.width }
       let flexible = row.filter { $0.cap.width == Typing.Cap.flexible }.count
-      // The bottom two rows of each plane push their outer keys to the edges.
       let spread = flexible == 0 && index == rows.count - 2
       let spare = 10 - fixed
-      var x = 1.5 + (flexible == 0 && !spread ? CGFloat(spare) / 2 * unit : 0)
+      var x = 2.0 + (flexible == 0 && !spread ? CGFloat(spare) / 2 * unit : 0)
       for (column, view) in row.enumerated() {
         if spread && (column == 1 || column == row.count - 1) { x += CGFloat(spare) / 2 * unit }
         let units = view.cap.width == Typing.Cap.flexible ? spare / Double(flexible) : view.cap.width
         let width = CGFloat(units) * unit
         view.frame = CGRect(
-          x: x + 3, y: CGFloat(index) * height + gap * 0.7, width: width - 6, height: height - gap)
+          x: x + 3,
+          y: topPad + CGFloat(index) * height + gap * 0.5,
+          width: width - 6,
+          height: height - gap)
         if view.cap.key == .globe { globe.frame = view.frame }
         x += width
       }
     }
-    // The decoder's origin is Q's center; horizontal and vertical pitches differ.
     let origin = rows[0][0].center
     keyGrid = CGAffineTransform(a: unit, b: 0, c: 0, d: height, tx: origin.x, ty: origin.y)
     trail.frame = bounds
@@ -268,7 +322,8 @@ final class KeysView: UIView {
 
   private func cap(at point: CGPoint) -> CapView? {
     guard !rows.isEmpty, bounds.height > 0 else { return nil }
-    let index = Int(point.y / (bounds.height / CGFloat(rows.count)))
+    let usable = max(1, bounds.height - 6)
+    let index = Int((point.y - 4) / (usable / CGFloat(rows.count)))
     let row = rows[min(rows.count - 1, max(0, index))]
     func distance(_ view: CapView) -> CGFloat {
       max(view.frame.minX - point.x, 0, point.x - view.frame.maxX)
@@ -280,16 +335,18 @@ final class KeysView: UIView {
     guard let view else { return }
     if case .character(let value) = view.cap.key {
       if on {
+        highlightedCap = view
         callout.text = view.label.text
         callout.font = .systemFont(ofSize: value.count > 1 ? 20 : 32)
         let width = max(view.frame.width + 18, 46)
         let height = view.frame.height + 8
-        let x = min(max(view.frame.midX - width / 2, 1), bounds.width - width - 1)
-        // The top row's callout rises over the dictation bar; nothing can leave the keyboard.
-        callout.frame = CGRect(x: x, y: view.frame.minY - height - 2, width: width, height: height)
+        let x = min(max(view.frame.midX - width / 2, 2), bounds.width - width - 2)
+        callout.frame = CGRect(x: x, y: view.frame.minY - height - 4, width: width, height: height)
+        callout.layer.shadowPath = UIBezierPath(roundedRect: callout.bounds, cornerRadius: 9).cgPath
         callout.isHidden = false
         bringSubviewToFront(callout)
-      } else if callout.text == view.label.text {
+      } else if highlightedCap === view {
+        highlightedCap = nil
         callout.isHidden = true
       }
     } else {
@@ -298,18 +355,29 @@ final class KeysView: UIView {
     }
   }
 
+  private func setScrubbing(_ active: Bool) {
+    guard scrubbing != active else { return }
+    scrubbing = active
+    UIView.animate(withDuration: 0.14, delay: 0, options: .beginFromCurrentState) {
+      for view in self.caps {
+        let dim = active && view.cap.key != .space
+        view.label.alpha = dim ? 0.18 : 1
+        view.icon.alpha = dim ? 0.18 : 1
+      }
+    }
+  }
+
   private func sample(_ touch: UITouch) {
     let point = touch.location(in: self).applying(keyGrid.inverted())
     if let last = path.last {
       let distance = hypot(point.x - last.x, point.y - last.y)
-      guard distance >= 0.07 else { return }  // Ignore tiny movements while holding a key.
+      guard distance >= 0.07 else { return }
       travel += distance
     }
     path.append(point)
   }
 
   private func drawTrail() {
-    // Only draw the moving tip. Core Animation fades it even if the finger stops.
     let tip = path.suffix(18)
     let stroke = CGMutablePath()
     var previous = tip[tip.startIndex].applying(keyGrid)
@@ -333,7 +401,6 @@ final class KeysView: UIView {
     guard enabled else { return }
     for touch in touches {
       guard let view = cap(at: touch.location(in: self)) else { continue }
-      // The next key means the previous one is finished, even if its finger is still down.
       for other in tracks.keys { commit(other) }
       let key = view.cap.key
       UIDevice.current.playInputClick()
@@ -357,7 +424,7 @@ final class KeysView: UIView {
         delegate?.show(target)
       case .space:
         holding?.invalidate()
-        holding = Timer.scheduledTimer(withTimeInterval: 0.4, repeats: false) { [weak self] _ in
+        holding = Timer.scheduledTimer(withTimeInterval: 0.38, repeats: false) { [weak self] _ in
           MainActor.assumeIsolated { self?.startCursor(touch) }
         }
       default: break
@@ -377,7 +444,6 @@ final class KeysView: UIView {
         }
         continue
       }
-      // Letters can be corrected by sliding; so can the slide from 123 to a symbol.
       switch track.start {
       case .character, .plane:
         if swipeTouch === touch {
@@ -406,9 +472,16 @@ final class KeysView: UIView {
       switch track.start {
       case .delete: stopRepeating()
       case .shift: delegate?.shiftUp(typed: track.typed)
+      case .space:
+        holding?.invalidate()
+        setScrubbing(false)
       default: break
       }
       highlight(track.cap, false)
+    }
+    if tracks.isEmpty {
+      highlightedCap = nil
+      callout.isHidden = true
     }
   }
 
@@ -420,14 +493,23 @@ final class KeysView: UIView {
         trail.removeAllAnimations()
       }
       if track.start == .delete { stopRepeating() }
-      if track.start == .space { holding?.invalidate() }
+      if track.start == .space {
+        holding?.invalidate()
+        setScrubbing(false)
+      }
       highlight(track.cap, false)
+    }
+    if tracks.isEmpty {
+      highlightedCap = nil
+      callout.isHidden = true
     }
   }
 
-  func cancelTouches() { touchesCancelled(Set(tracks.keys), with: nil) }
+  func cancelTouches() {
+    setGlobePressed(false)
+    touchesCancelled(Set(tracks.keys), with: nil)
+  }
 
-  // Text is entered when the finger lifts, or as soon as another key is touched.
   private func commit(_ touch: UITouch) {
     guard let track = tracks[touch], !track.committed else { return }
     var held = false
@@ -456,6 +538,7 @@ final class KeysView: UIView {
     case .space:
       tracks[touch]?.committed = true
       holding?.invalidate()
+      setScrubbing(false)
       highlight(track.cap, false)
       if track.cursorX == nil { delegate?.space() }
     case .enter:
@@ -463,7 +546,6 @@ final class KeysView: UIView {
       highlight(track.cap, false)
       delegate?.enter()
     case .plane:
-      // Sliding off the plane key onto a character types it and comes back.
       if case .character(let value) = track.cap?.cap.key {
         tracks[touch]?.committed = true
         highlight(track.cap, false)
@@ -478,13 +560,14 @@ final class KeysView: UIView {
   private func startCursor(_ touch: UITouch) {
     guard let track = tracks[touch], !track.committed, track.start == .space else { return }
     tracks[touch]?.cursorX = touch.location(in: self).x
+    setScrubbing(true)
     UIDevice.current.playInputClick()
-    feedback()
+    feedback(style: .medium)
   }
 
   private func startRepeating() {
     stopRepeating()
-    repeater = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: false) { [weak self] _ in
+    repeater = Timer.scheduledTimer(withTimeInterval: 0.48, repeats: false) { [weak self] _ in
       MainActor.assumeIsolated { self?.repeatDelete() }
     }
   }
@@ -494,7 +577,7 @@ final class KeysView: UIView {
     if words { delegate?.deleteWord() } else { delegate?.deleteBackward() }
     UIDevice.current.playInputClick()
     feedback()
-    repeater = Timer.scheduledTimer(withTimeInterval: words ? 0.3 : 0.1, repeats: false) {
+    repeater = Timer.scheduledTimer(withTimeInterval: words ? 0.28 : 0.095, repeats: false) {
       [weak self] _ in
       MainActor.assumeIsolated { self?.repeatDelete() }
     }

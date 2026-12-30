@@ -83,6 +83,32 @@ enum SpeechRepairs {
       #"(?i)\bsequel(?: and)? (?=(?:injections?|quer(?:y|ies)|databases?|tables?|servers?|schemas?|statements?|syntax|migrations?)\b)"#,
       "SQL "
     ),
+    // American-accent ASR frequently drops the glottalized final "t" in negative
+    // contractions ("can't" -> "can", "won't" -> "want", "couldn't" -> "could").
+    // Repair only in unambiguous negative-only idioms, strict NPI clauses,
+    // negative-evaluation "because" clauses, or ungrammatical "want + bare verb".
+    (#"(?i)\bcan (seem to|help but)\b"#, "can't $1"),
+    (#"(?i)\bcould (help but)\b"#, "couldn't $1"),
+    (
+      #"(?i)(?<!\bif )(?<!\bor )(?<!\bwhether )\b(I|we|you|they|he|she|it|this|that|there) can ([^.!?,;\n]{1,65}?\b(?:anymore|any longer|at all))\b"#,
+      "$1 can't $2"
+    ),
+    (
+      #"(?i)(?<!\bif )(?<!\bor )(?<!\bwhether )\b(I|we|you|they|he|she|it|this|that|there) can ((?!.*?\b(?:pick|choose|use|take|do|try|select|keep|get|have|want|need) either\b)[^.!?,;\n]{1,60}?\beither)(?=$|[.,!?;:]| +(?:but|and|so|because)\b)"#,
+      "$1 can't $2"
+    ),
+    (
+      #"(?i)\bcan ((?:be|have)\b[^.!?\n]{1,90}? because [^.!?\n]{1,70}?\b(?:awkward|weird|annoying|frustrating|broken|wrong|bad|terrible|horrible|awful|unsafe|insecure|unacceptable|impossible|useless|ridiculous|hindrance)\b)"#,
+      "can't $1"
+    ),
+    (
+      #"(?i)\b(I|we|you|they|he|she|it|this|that|app|keyboard|mac|phone|button|screen|mic|microphone|outlook|tailscale) want (?=(?:be|let|have|happen|go|do|make|take|give|show|send|open|close|post|paste|connect|reconnect|start|stop|run|load|save|stay|turn|allow|accept|appear|respond|register|even|ever|need|keep|get|come|feel|seem|become|matter|hurt|mind|last|fit)\b)"#,
+      "$1 won't "
+    ),
+    (
+      #"(?i)\b(it|this|that|app|keyboard|mac|phone|button|screen|mic|microphone|outlook|tailscale) want (work\b)"#,
+      "$1 won't $2"
+    ),
   ].map { (try! NSRegularExpression(pattern: $0.0), $0.1) }
 
   static func isProse(_ text: String) -> Bool {

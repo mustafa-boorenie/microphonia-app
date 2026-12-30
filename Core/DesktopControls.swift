@@ -221,7 +221,26 @@ struct TalkPress {
 // Some rich editors expose a selection for accessibility but can't replace it
 // with AXSelectedText. Never treat a whole web page as a typing destination.
 enum EditorInput {
-  case selectedText, keyboard
+  case selectedText, keyboard, paste
+
+  private static let richEditors: Set<String> = [
+    "com.microsoft.Outlook", "com.apple.mail",
+    "com.google.Chrome", "com.apple.Safari", "com.microsoft.edgemac",
+    "com.brave.Browser", "company.thebrowser.Browser", "org.chromium.Chromium",
+    "com.vivaldi.Vivaldi", "com.operasoftware.Opera", "org.mozilla.firefox",
+    "app.zen-browser.zen",
+    "com.microsoft.Word", "com.microsoft.onenote.mac",
+    "com.microsoft.Powerpoint", "com.microsoft.Excel", "com.microsoft.teams2",
+    "com.tinyspeck.slackmacgap", "com.hnc.Discord", "notion.id", "md.obsidian",
+    "com.anthropic.claudefordesktop", "com.linear", "com.figma.Desktop",
+    "com.microsoft.VSCode", "com.microsoft.VSCodeInsiders", "com.vscodium",
+    "com.todesktop.230313mzl4w4u92", "com.exafunction.windsurf",
+  ]
+
+  static func isRichEditor(_ bundle: String) -> Bool {
+    richEditors.contains(bundle) || bundle.hasPrefix("com.google.Chrome.app.")
+      || bundle.hasPrefix("com.microsoft.edgemac.app.")
+  }
 
   static func route(
     bundle: String, role: String, subrole: String?, protected: Bool, editable: Bool?,
@@ -233,6 +252,13 @@ enum EditorInput {
       let rich = role == "AXGroup" && (editable == true || subrole == "AXContentEditable")
       guard !secureInput, standard || rich else { return nil }
       return .keyboard
+    }
+    if isRichEditor(bundle) {
+      let rich =
+        (role == "AXGroup" && (editable == true || subrole == "AXContentEditable"))
+        || (role == "AXWebArea" && editable == true)
+      guard !secureInput, standard || rich else { return nil }
+      return .paste
     }
     return standard ? .selectedText : nil
   }

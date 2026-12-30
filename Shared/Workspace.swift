@@ -64,11 +64,7 @@ struct Home: View {
         .sheet(isPresented: $s.guiding) { SetupGuide().environmentObject(s) }
       #endif
       .preferredColorScheme(theme == "System" ? nil : theme == "Dark" ? .dark : .light)
-      #if os(macOS)
-        .tint(scheme == .dark ? Color(red: 0.76, green: 0.66, blue: 0.99) : Color.indigo)
-      #else
-        .tint(.primary)
-      #endif
+      .tint(.primary)
   }
 
   @ViewBuilder private var content: some View {
@@ -89,7 +85,8 @@ struct Home: View {
             Button {
               if let mode = s.active { Task { await s.toggle(mode) } }
             } label: {
-              Label("finish recording.", systemImage: "stop.circle.fill").foregroundStyle(.orange)
+              Label("finish recording.", systemImage: "stop.circle.fill")
+                .foregroundStyle(.primary)
             }
           } else if s.status != "ready." {
             Text(s.status).lineLimit(1).font(.callout).foregroundStyle(.secondary)
@@ -511,7 +508,8 @@ struct Home: View {
         }
         if s.active != nil {
           HStack {
-            Meter(level: s.level, bars: 24, amplitude: 24).foregroundStyle(.orange)
+            Meter(level: s.micLevel, bars: 24, amplitude: 24)
+              .foregroundStyle(.primary)
             Text(s.started, style: .timer).monospacedDigit()
             Spacer()
             Button("cancel.") { s.cancel() }

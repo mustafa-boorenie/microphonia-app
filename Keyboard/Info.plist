@@ -15,11 +15,15 @@
 	<key>CFBundlePackageType</key>
 	<string>XPC!</string>
 	<key>CFBundleShortVersionString</key>
-	<string>1.1</string>
+	<string>1.2</string>
 	<key>CFBundleVersion</key>
-	<string>5</string>
+	<string>6</string>
 	<key>FlowGroup</key>
 	<string>$(FLOW_GROUP)</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>record your voice to transcribe speech directly in the keyboard.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>convert your keyboard dictation to text locally.</string>
 	<key>NSExtension</key>
 	<dict>
 		<key>NSExtensionAttributes</key>

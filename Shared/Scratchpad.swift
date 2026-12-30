@@ -132,7 +132,7 @@ struct Notebook: View {
     } label: {
       HStack(spacing: 6) {
         if recording {
-          Image(systemName: "stop.fill").foregroundStyle(.red)
+          Image(systemName: "stop.fill").foregroundStyle(.white)
           Text("finish.")
           Text(s.started, style: .timer).monospacedDigit().fixedSize()
         } else if prepare {
