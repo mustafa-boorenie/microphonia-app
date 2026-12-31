@@ -11,9 +11,11 @@
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
 	<key>CFBundleName</key>
-	<string>$(PRODUCT_NAME)</string>
+	<string>microphonia.</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
+	<key>LSHasLocalizedDisplayName</key>
+	<true/>
 	<key>CFBundleShortVersionString</key>
 	<string>1.2</string>
 	<key>CFBundleVersion</key>

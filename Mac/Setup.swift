@@ -36,7 +36,7 @@ struct SetupGuide: View {
               "microphonia needs this to type into other apps and to notice single keys such as right ⌥ while you’re in them."
             )
             Text("1. click open accessibility settings.")
-            Text("2. turn on microphoniamac in the list.")
+            Text("2. turn on microphonia. in the list.")
             Text("3. not listed? click + and choose the file that show app in finder highlights.")
             Text(
               "4. already on but still not detected here? remove it with −, add it again, then reopen microphonia."
