@@ -149,38 +149,38 @@ struct Meter: View {
       VStack(spacing: 0) {
         PhoneHeader(
           title: "dictation.", open: open, subtitle: { macStatus }, trailing: { keyboardButton })
-        ScrollViewReader { scroll in
-          ScrollView {
-            VStack(spacing: 16) {
-              recorder.id("recorder")
-              if let expiry = s.armedUntil, !occupied {
-                DisclosureGroup {
-                  KeyboardWindow().padding(.top, 10)
-                } label: {
-                  Label {
-                    if s.alwaysReady {
-                      Text("keyboard mic on until stopped.")
-                    } else {
-                      Text("keyboard mic closes in \(expiry, style: .timer).").monospacedDigit()
+        GeometryReader { proxy in
+          let wide = proxy.size.width >= 620
+          ScrollViewReader { scroll in
+            ScrollView {
+              Group {
+                if wide {
+                  // Two-column split aligns cleanly across the iPhone Duo fold and fills iPad.
+                  HStack(alignment: .top, spacing: 24) {
+                    VStack(spacing: 16) {
+                      recorder.id("recorder")
+                      armedCard
                     }
-                  } icon: {
-                    Image(systemName: "keyboard")
+                    .frame(maxWidth: .infinity)
+                    recent
+                      .frame(maxWidth: .infinity)
                   }
-                  .font(.subheadline)
+                  .frame(maxWidth: 1040)
+                } else {
+                  VStack(spacing: 16) {
+                    recorder.id("recorder")
+                    armedCard
+                    recent
+                  }
+                  .frame(maxWidth: 590)
                 }
-                .padding(PhoneTheme.inset)
-                .background(PhoneTheme.card, in: RoundedRectangle(cornerRadius: PhoneTheme.radius))
-                Button("turn off keyboard mic.") { s.cancel() }
-                  .buttonStyle(.bordered)
               }
-              recent
+              .padding(.horizontal, wide ? 24 : PhoneTheme.inset).padding(.vertical, 8)
+              .frame(maxWidth: .infinity)
             }
-            .frame(maxWidth: 590)
-            .padding(.horizontal, PhoneTheme.inset).padding(.vertical, 8)
-            .frame(maxWidth: .infinity)
-          }
-          .onChange(of: s.active) { _, mode in
-            if mode != nil { scroll.scrollTo("recorder", anchor: .top) }
+            .onChange(of: s.active) { _, mode in
+              if mode != nil { scroll.scrollTo("recorder", anchor: .top) }
+            }
           }
         }
       }
@@ -195,6 +195,29 @@ struct Meter: View {
           await s.refreshMacConnection()
           do { try await Task.sleep(for: .seconds(15)) } catch { break }
         }
+      }
+    }
+
+    @ViewBuilder private var armedCard: some View {
+      if let expiry = s.armedUntil, !occupied {
+        DisclosureGroup {
+          KeyboardWindow().padding(.top, 10)
+        } label: {
+          Label {
+            if s.alwaysReady {
+              Text("keyboard mic on until stopped.")
+            } else {
+              Text("keyboard mic closes in \(expiry, style: .timer).").monospacedDigit()
+            }
+          } icon: {
+            Image(systemName: "keyboard")
+          }
+          .font(.subheadline)
+        }
+        .padding(PhoneTheme.inset)
+        .background(PhoneTheme.card, in: RoundedRectangle(cornerRadius: PhoneTheme.radius))
+        Button("turn off keyboard mic.") { s.cancel() }
+          .buttonStyle(.bordered)
       }
     }
 

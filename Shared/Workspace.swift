@@ -136,6 +136,7 @@ struct Home: View {
         Notebook(open: { panel = $0 })
           .tabItem { Label("scratchpad.", systemImage: "note.text") }.tag(SectionID.notes)
       }
+      .tabViewStyle(.sidebarAdaptable)
       .sheet(item: $panel) { page in
         Group {
           if page == .history {

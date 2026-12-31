@@ -289,6 +289,8 @@ struct Notebook: View {
       .listSectionSpacing(6)
       .scrollDismissesKeyboard(.interactively)
       .scrollContentBackground(.hidden)
+      .frame(maxWidth: 780)
+      .frame(maxWidth: .infinity)
     }
     .background(PhoneTheme.paper.ignoresSafeArea())
   }
@@ -472,7 +474,9 @@ private struct NoteSearchField: View {
             if query == nil { style }
             VoiceNotes(history: s.db.history, notes: s.db.notes, query: query)
           }
+          .frame(maxWidth: 780)
           .padding(PhoneTheme.inset)
+          .frame(maxWidth: .infinity)
         }
         .scrollDismissesKeyboard(.interactively)
         .contentMargins(.bottom, 96, for: .scrollContent)

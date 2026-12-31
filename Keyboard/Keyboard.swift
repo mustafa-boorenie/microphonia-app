@@ -137,8 +137,11 @@ class Keyboard: UIInputViewController, KeysDelegate {
 
   override func viewWillLayoutSubviews() {
     super.viewWillLayoutSubviews()
+    let pad = traitCollection.userInterfaceIdiom == .pad
     let landscape = traitCollection.verticalSizeClass == .compact
-    let total = barHeight + (landscape ? 162 : 216)
+      || (pad && view.bounds.width > 900)
+    let keyHeight: CGFloat = pad ? (landscape ? 290 : 254) : (landscape ? 162 : 216)
+    let total = barHeight + keyHeight
     if height.constant != total { height.constant = total }
     render()
   }

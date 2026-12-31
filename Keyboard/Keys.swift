@@ -293,7 +293,10 @@ final class KeysView: UIView {
     let topPad: CGFloat = 4
     let bottomPad: CGFloat = 2
     let usableHeight = max(0, bounds.height - topPad - bottomPad)
-    let unit = (bounds.width - 4) / 10
+    // Cap key pitch on wide iPad / unfolded iPhone Duo screens and center cleanly.
+    let gridWidth = min(bounds.width - 4, 860)
+    let leftMargin = floor((bounds.width - gridWidth) / 2)
+    let unit = gridWidth / 10
     let height = usableHeight / CGFloat(rows.count)
     let gap: CGFloat = height > 45 ? 10.0 : 6.0
     for (index, row) in rows.enumerated() {
@@ -301,7 +304,7 @@ final class KeysView: UIView {
       let flexible = row.filter { $0.cap.width == Typing.Cap.flexible }.count
       let spread = flexible == 0 && index == rows.count - 2
       let spare = 10 - fixed
-      var x = 2.0 + (flexible == 0 && !spread ? CGFloat(spare) / 2 * unit : 0)
+      var x = leftMargin + (flexible == 0 && !spread ? CGFloat(spare) / 2 * unit : 0)
       for (column, view) in row.enumerated() {
         if spread && (column == 1 || column == row.count - 1) { x += CGFloat(spare) / 2 * unit }
         let units = view.cap.width == Typing.Cap.flexible ? spare / Double(flexible) : view.cap.width

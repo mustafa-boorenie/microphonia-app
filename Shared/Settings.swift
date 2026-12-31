@@ -40,54 +40,63 @@ private func validSpelling(_ value: String) -> Bool {
       NavigationStack {
         VStack(spacing: 0) {
           PhoneHeader(title: "my voice.", open: open) { EmptyView() }
-          ScrollView {
-            VStack(spacing: 14) {
-              let snippets = s.db.terms.count(where: \.isSnippet)
-              let words = s.db.terms.count - snippets
-              NavigationLink {
-                SpeakerSettings().phoneForm()
-              } label: {
-                card(.speaker, speakerFilterEnabled ? "on." : "off.",
-                     "skip other voices when you dictate.")
-              }
-              NavigationLink {
-                VoiceTerms(snippets: false)
-              } label: {
-                card(.dictionary, words == 1 ? "1 entry." : "\(words.formatted()) entries.",
-                     "teach me names, spellings and pronunciations.")
-              }
-              NavigationLink {
-                VoiceTerms(snippets: true)
-              } label: {
-                card(.snippets, snippets == 1 ? "1 shortcut." : "\(snippets.formatted()) shortcuts.",
-                     "say a short phrase to write a longer one.")
-              }
-              NavigationLink {
-                Form {
-                  Section {
-                    Picker("dictation style.", selection: $s.db.style) {
-                      ForEach(Style.allCases, id: \.self) { Text($0.label).tag($0) }
-                    }
-                  }.listRowBackground(PhoneTheme.card)
-                  if s.db.style == .verbatim {
-                    Text("verbatim keeps the original words, without cleanup or snippets.")
-                      .foregroundStyle(.secondary).listRowBackground(PhoneTheme.card)
-                  } else {
-                    Section("writing instructions.") {
-                      WritingInstructions(style: s.db.style)
-                    }.textCase(nil).listRowBackground(PhoneTheme.card)
+          GeometryReader { proxy in
+            let wide = proxy.size.width >= 620
+            let columns = wide
+              ? [GridItem(.flexible(), spacing: 18), GridItem(.flexible(), spacing: 18)]
+              : [GridItem(.flexible())]
+            ScrollView {
+              VStack(spacing: 14) {
+                let snippets = s.db.terms.count(where: \.isSnippet)
+                let words = s.db.terms.count - snippets
+                LazyVGrid(columns: columns, spacing: 14) {
+                  NavigationLink {
+                    SpeakerSettings().phoneForm()
+                  } label: {
+                    card(.speaker, speakerFilterEnabled ? "on." : "off.",
+                         "skip other voices when you dictate.")
                   }
-                }.phoneForm().navigationTitle("style.")
-              } label: {
-                card(.style, s.db.style.label, "choose how your english dictation reads.")
+                  NavigationLink {
+                    VoiceTerms(snippets: false)
+                  } label: {
+                    card(.dictionary, words == 1 ? "1 entry." : "\(words.formatted()) entries.",
+                         "teach me names, spellings and pronunciations.")
+                  }
+                  NavigationLink {
+                    VoiceTerms(snippets: true)
+                  } label: {
+                    card(.snippets, snippets == 1 ? "1 shortcut." : "\(snippets.formatted()) shortcuts.",
+                         "say a short phrase to write a longer one.")
+                  }
+                  NavigationLink {
+                    Form {
+                      Section {
+                        Picker("dictation style.", selection: $s.db.style) {
+                          ForEach(Style.allCases, id: \.self) { Text($0.label).tag($0) }
+                        }
+                      }.listRowBackground(PhoneTheme.card)
+                      if s.db.style == .verbatim {
+                        Text("verbatim keeps the original words, without cleanup or snippets.")
+                          .foregroundStyle(.secondary).listRowBackground(PhoneTheme.card)
+                      } else {
+                        Section("writing instructions.") {
+                          WritingInstructions(style: s.db.style)
+                        }.textCase(nil).listRowBackground(PhoneTheme.card)
+                      }
+                    }.phoneForm().navigationTitle("style.")
+                  } label: {
+                    card(.style, s.db.style.label, "choose how your english dictation reads.")
+                  }
+                }
+                VStack(spacing: 0) {
+                  link("import and examples.", "square.and.arrow.down", .learn)
+                  link("insights.", "chart.bar", .insights)
+                }.padding(.horizontal, 6).padding(.top, 4)
               }
-              VStack(spacing: 0) {
-                link("import and examples.", "square.and.arrow.down", .learn)
-                link("insights.", "chart.bar", .insights)
-              }.padding(.horizontal, 6).padding(.top, 4)
-            }
-            .buttonStyle(.plain).padding(PhoneTheme.inset).frame(maxWidth: 660)
+              .buttonStyle(.plain).padding(wide ? 24 : PhoneTheme.inset)
+              .frame(maxWidth: wide ? 920 : 660)
               .frame(maxWidth: .infinity)
+            }
           }
         }
         .background(PhoneTheme.paper).toolbar(.hidden, for: .navigationBar)

@@ -24,6 +24,7 @@ xcuserdata/
 build/
 DerivedData/
 LocalSigning.xcconfig
+Screenshots/
 *.caf
 *.p12
 *.mobileprovision
